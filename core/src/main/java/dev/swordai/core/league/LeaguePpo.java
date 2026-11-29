@@ -15,12 +15,24 @@ public final class LeaguePpo {
 	public static final float GAMMA = FixedReward.GAMMA, LAMBDA = 0.95f, CLIP = 0.2f, VALUE_COEF = 0.5f, MAX_GRAD_NORM = 0.5f;
 	/** Switch-Transformer auxiliary load-balancing coefficient on MoE router gates (not a reward term). */
 	public static final float MOE_BALANCE_COEF = 0.01f;
-	// Precision heads (YAW/PITCH/invalid ATTACK) keep low entropy; 10-way HOTBAR_SLOT keeps healthy exploration so it never deadlocks on keep.
+	/** CAPS temporal smoothness coefficients (Mysore et al., ICRA 2021) — eliminates 20Hz shield-flick & hotbar-panic oscillation without rules or reward terms. */
+	public static final float CAPS_USE_COEF = 0.08f, CAPS_HOTBAR_COEF = 0.05f, CAPS_CAM_COEF = 0.001f;
+	private static final float[] YAW_NORM = normBins(ActionSpace.YAW_BINS);
+	private static final float[] PITCH_NORM = normBins(ActionSpace.PITCH_BINS);
+	// Precision heads (YAW/PITCH/invalid ATTACK) keep low entropy; Target-Item HOTBAR_SLOT balances clean exploration with CAPS stability.
 	private static final float[] ENTROPY_COEF = {
 			0.001f, 0.001f, 0.006f, 0.006f, 0.006f, 0.004f, 0.001f,
-			0.005f, 0.015f, 0.002f, 0.002f
+			0.005f, 0.006f, 0.002f, 0.002f
 	};
 	private static final float READY_ATTACK_ENTROPY = 0.004f;
+
+	private static float[] normBins(float[] bins) {
+		float max = 1f;
+		for (float b : bins) max = Math.max(max, Math.abs(b));
+		float[] out = new float[bins.length];
+		for (int i = 0; i < bins.length; i++) out[i] = bins[i] / max;
+		return out;
+	}
 
 	public static final class Stats {
 		public int steps, epochsRun;
@@ -38,6 +50,7 @@ public final class LeaguePpo {
 	private final float[] probs = new float[ActionSpace.TOTAL_LOGITS], headEnt = new float[ActionSpace.HEADS];
 	private final float[] styleBuf = new float[ActionSpace.TOTAL_LOGITS];
 	private final float[] stepEnt = ENTROPY_COEF.clone();
+	private final float[][] chunkProbs = new float[CHUNK][ActionSpace.TOTAL_LOGITS];
 	private final float[][] chunkLogitsGrad = new float[CHUNK][ActionSpace.TOTAL_LOGITS];
 	private final float[] moeGateGrad = new float[MoEBlock.EXPERTS];
 	private final Random rng;
@@ -124,19 +137,38 @@ public final class LeaguePpo {
 						chunkTop[bestE]++;
 
 						int hm = r.headMask[t];
-						float newLogp = Policy.evaluate(sc.logits, hm, r.action[t], probs, headEnt);
+						float[] pCur = chunkProbs[k];
+						float newLogp = Policy.evaluate(sc.logits, hm, r.action[t], pCur, headEnt);
 						float logRatio = newLogp - r.oldLogp[t];
 						float ratio = (float) Math.exp(Math.max(-20f, Math.min(20f, logRatio)));
 						float a = adv[t], s1 = ratio * a, s2 = Math.max(1f - CLIP, Math.min(1f + CLIP, ratio)) * a;
 						boolean clipped = (a >= 0f && ratio > 1f + CLIP) || (a < 0f && ratio < 1f - CLIP);
 						boolean readyHit = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_ATTACK_CHARGE] >= 0.85f && r.priv[t][ObsSpec.PV_IN_REACH] >= 0.5f;
 						stepEnt[ActionSpace.ATTACK] = readyHit ? READY_ATTACK_ENTROPY : ENTROPY_COEF[ActionSpace.ATTACK];
-						Policy.gradient(hm, r.action[t], probs, headEnt, clipped ? 0f : -ratio * a, stepEnt, chunkLogitsGrad[k]);
+						Policy.gradient(hm, r.action[t], pCur, headEnt, clipped ? 0f : -ratio * a, stepEnt, chunkLogitsGrad[k]);
 
 						if (cachedPrior != null) {
 							int pm = hm & priorMaskLimit;
-							sumPrior += Policy.kl(pm, cachedPrior[t], probs);
-							Policy.addKlGradient(pm, cachedPrior[t], probs, priorWeight, chunkLogitsGrad[k]);
+							// Anchor Pure Sword rounds 3x stronger to frozen sword-master priorNet so SMP training never erodes Pure Sword mastery.
+							float stepPriorW = (r.priv[t][ObsSpec.PV_KIT_HAS_SHIELD] < 0.5f && priorWeight < 0.10f)
+									? priorWeight * 3.0f : priorWeight;
+							sumPrior += Policy.kl(pm, cachedPrior[t], pCur);
+							Policy.addKlGradient(pm, cachedPrior[t], pCur, stepPriorW, chunkLogitsGrad[k]);
+						}
+						if (k > 0 && !r.done[t - 1]) {
+							int bothMask = hm & r.headMask[t - 1];
+							if (ActionSpace.unlocked(bothMask, ActionSpace.USE_ITEM)) {
+								addCapsProbGrad(ActionSpace.USE_ITEM, chunkProbs[k - 1], pCur, CAPS_USE_COEF, chunkLogitsGrad[k - 1], chunkLogitsGrad[k]);
+							}
+							if (ActionSpace.unlocked(bothMask, ActionSpace.HOTBAR_SLOT) && caches[k - 1].slotCache.sameHotbarMask(sc.slotCache)) {
+								addCapsProbGrad(ActionSpace.HOTBAR_SLOT, chunkProbs[k - 1], pCur, CAPS_HOTBAR_COEF, chunkLogitsGrad[k - 1], chunkLogitsGrad[k]);
+							}
+							if (ActionSpace.unlocked(bothMask, ActionSpace.YAW)) {
+								addCapsExpectedGrad(ActionSpace.YAW, YAW_NORM, chunkProbs[k - 1], pCur, CAPS_CAM_COEF, chunkLogitsGrad[k - 1], chunkLogitsGrad[k]);
+							}
+							if (ActionSpace.unlocked(bothMask, ActionSpace.PITCH)) {
+								addCapsExpectedGrad(ActionSpace.PITCH, PITCH_NORM, chunkProbs[k - 1], pCur, CAPS_CAM_COEF, chunkLogitsGrad[k - 1], chunkLogitsGrad[k]);
+							}
 						}
 						if (r.styleProbs != null && r.styleWeight[t] > 0f) {
 							System.arraycopy(r.styleProbs[t], 0, styleBuf, 0, ActionSpace.TOTAL_LOGITS);
@@ -146,10 +178,10 @@ public final class LeaguePpo {
 								styleBuf[aOff + 1] = 0f;
 							}
 							int sMask = hm & HumanImitation.HumanPolicy.STYLE_HEADS;
-							Policy.addKlGradient(sMask, styleBuf, probs, r.styleWeight[t], chunkLogitsGrad[k]);
+							Policy.addKlGradient(sMask, styleBuf, pCur, r.styleWeight[t], chunkLogitsGrad[k]);
 						}
 						if (kickWeight > 0f && r.demoWeight[t] > 0f) {
-							sumDemo += addCeGrad(hm, r.demoAction[t], probs, kickWeight * r.demoWeight[t], chunkLogitsGrad[k]);
+							sumDemo += addCeGrad(hm, r.demoAction[t], pCur, kickWeight * r.demoWeight[t], chunkLogitsGrad[k]);
 							demoCount++;
 						}
 						float vErr = critic.forward(criticWs, r.vec[t], r.priv[t], sc.hOut, sc.kitCtx(), r.terrain[t]) - r.returns[t];
@@ -200,13 +232,20 @@ public final class LeaguePpo {
 
 	public float supervisedStep(SwordNet actor, byte[][] peri, byte[][] fovea, float[][] vec, float[][] slots, float[][] terrain,
 			float[][] hist, float[][] seen, float[][] hPrev, byte[][] targetAction, int count, float stepLr, int headMask) {
+		return supervisedStep(actor, peri, fovea, vec, slots, terrain, hist, seen, hPrev, targetAction, null, count, stepLr, headMask);
+	}
+
+	public float supervisedStep(SwordNet actor, byte[][] peri, byte[][] fovea, float[][] vec, float[][] slots, float[][] terrain,
+			float[][] hist, float[][] seen, float[][] hPrev, byte[][] targetAction, int[] headMasks, int count, float stepLr, int defaultHeadMask) {
 		if (count <= 0) return 0f;
-		int nHeads = 0;
-		for (int h = 0; h < ActionSpace.HEADS; h++) if (ActionSpace.unlocked(headMask, h)) nHeads++;
-		if (nHeads == 0) return 0f;
 		ParamSet.zeroGrads(actorWs.grads);
 		double sumCe = 0;
+		int totalHeads = 0;
 		for (int i = 0; i < count; i++) {
+			int hm = headMasks != null ? headMasks[i] : defaultHeadMask;
+			int nHeads = 0;
+			for (int h = 0; h < ActionSpace.HEADS; h++) if (ActionSpace.unlocked(hm, h)) nHeads++;
+			if (nHeads == 0) continue;
 			float[] hp = (hPrev != null && hPrev[i] != null) ? hPrev[i] : hZero;
 			float[] sl = slots != null ? slots[i] : null;
 			float[] tr = terrain != null ? terrain[i] : null;
@@ -214,11 +253,44 @@ public final class LeaguePpo {
 			actor.condition(actorWs, actorWs.step, targetAction[i]);
 			Policy.allProbs(actorWs.step.logits, probs);
 			Arrays.fill(actorWs.dLogits, 0f);
-			sumCe += addCeGrad(headMask, targetAction[i], probs, 1f, actorWs.dLogits);
+			sumCe += addCeGrad(hm, targetAction[i], probs, 1f, actorWs.dLogits);
+			totalHeads += nHeads;
 			actor.backward(actorWs, actorWs.step, peri[i], fovea[i], vec[i], sl, tr, hist[i], seen[i], null, null, null);
 		}
+		if (totalHeads == 0) return 0f;
 		Adam.step(actor.params, actorWs.grads, stepLr, 1f / count, MAX_GRAD_NORM);
-		return (float) (sumCe / (count * nHeads));
+		return (float) (sumCe / totalHeads);
+	}
+
+	/** Exact analytical gradient of CAPS discrete temporal smoothness {@code 0.5 * coef * ||p_k - p_{k-1}||^2} w.r.t. logits. */
+	static void addCapsProbGrad(int head, float[] pPrev, float[] pCur, float coef, float[] gPrev, float[] gCur) {
+		int off = ActionSpace.OFFSETS[head], n = ActionSpace.SIZES[head];
+		float dotCur = 0f, dotPrev = 0f;
+		for (int i = 0; i < n; i++) {
+			float diff = coef * (pCur[off + i] - pPrev[off + i]);
+			dotCur += pCur[off + i] * diff;
+			dotPrev -= pPrev[off + i] * diff;
+		}
+		for (int i = 0; i < n; i++) {
+			float diff = coef * (pCur[off + i] - pPrev[off + i]);
+			gCur[off + i] += pCur[off + i] * (diff - dotCur);
+			gPrev[off + i] += pPrev[off + i] * (-diff - dotPrev);
+		}
+	}
+
+	/** Exact analytical gradient of CAPS expected-angle camera smoothness {@code 0.5 * coef * (E[b]_k - E[b]_{k-1})^2} w.r.t. logits. */
+	static void addCapsExpectedGrad(int head, float[] bins, float[] pPrev, float[] pCur, float coef, float[] gPrev, float[] gCur) {
+		int off = ActionSpace.OFFSETS[head], n = ActionSpace.SIZES[head];
+		float mPrev = 0f, mCur = 0f;
+		for (int i = 0; i < n; i++) {
+			mPrev += pPrev[off + i] * bins[i];
+			mCur += pCur[off + i] * bins[i];
+		}
+		float d = coef * (mCur - mPrev);
+		for (int i = 0; i < n; i++) {
+			gCur[off + i] += d * pCur[off + i] * (bins[i] - mCur);
+			gPrev[off + i] -= d * pPrev[off + i] * (bins[i] - mPrev);
+		}
 	}
 
 	private static float addCeGrad(int headMask, byte[] target, float[] probs, float w, float[] dLogits) {
@@ -226,7 +298,8 @@ public final class LeaguePpo {
 		for (int h = 0; h < ActionSpace.HEADS; h++) {
 			if (!ActionSpace.unlocked(headMask, h)) continue;
 			int off = ActionSpace.OFFSETS[h], n = ActionSpace.SIZES[h], a = target[h];
-			ce -= (float) Math.log(Math.max(probs[off + a], 1e-12f));
+			if (probs[off + a] <= 1e-12f) continue;
+			ce -= (float) Math.log(probs[off + a]);
 			for (int i = 0; i < n; i++) dLogits[off + i] += w * (probs[off + i] - (i == a ? 1f : 0f));
 		}
 		return ce;

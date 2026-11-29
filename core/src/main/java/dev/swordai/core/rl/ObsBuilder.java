@@ -34,6 +34,8 @@ public final class ObsBuilder {
 			return;
 		}
 		for (int h = 0; h < ActionSpace.HEADS; h++) {
+			// Skip raw physical hotbar slot index (1..9) so vec stays 100% permutation-invariant; SlotEncoder already encodes SF_SELECTED.
+			if (h == ActionSpace.HOTBAR_SLOT) continue;
 			vec[ObsSpec.VEC_LAST_ACTION + ActionSpace.OFFSETS[h] + action[h]] = 1f;
 		}
 	}

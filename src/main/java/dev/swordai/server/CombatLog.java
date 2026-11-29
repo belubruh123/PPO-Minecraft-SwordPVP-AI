@@ -7,7 +7,7 @@ public final class CombatLog {
 	private static final float KNOCKBACK_CHARGE = 0.9f;
 	private static float pendingCharge;
 	private static boolean pendingSprint, pendingCrit, pendingBotCrit;
-	private static int hitsDealt, hitsTaken, critsTaken;
+	private static int hitsDealt, hitsTaken, critsTaken, shieldBlocks;
 	private static float hitCharge, damageDealt, damageTaken;
 	private static boolean sprintHit, critDealt, koDealt, koTaken;
 
@@ -42,6 +42,11 @@ public final class CombatLog {
 		}
 	}
 
+	public static synchronized void agentBlockedBot() {
+		shieldBlocks++;
+		pendingBotCrit = false;
+	}
+
 	public static synchronized void knockout(boolean botDown) {
 		if (botDown) koDealt = true;
 		else koTaken = true;
@@ -55,6 +60,7 @@ public final class CombatLog {
 		facts.damageDealt = damageDealt;
 		facts.hitsTaken = hitsTaken;
 		facts.critsTaken = critsTaken;
+		facts.shieldBlocks = shieldBlocks;
 		facts.damageTaken = damageTaken;
 		facts.koDealt = koDealt;
 		facts.koTaken = koTaken;
@@ -62,7 +68,7 @@ public final class CombatLog {
 	}
 
 	public static synchronized void clear() {
-		hitsDealt = hitsTaken = critsTaken = 0;
+		hitsDealt = hitsTaken = critsTaken = shieldBlocks = 0;
 		hitCharge = damageDealt = damageTaken = 0f;
 		sprintHit = critDealt = koDealt = koTaken = false;
 	}

@@ -7,6 +7,7 @@ import dev.swordai.core.rl.AimMotor;
 import dev.swordai.core.rl.ObsSpec;
 import dev.swordai.core.vision.ViewGeometry;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.Arrays;
@@ -27,7 +28,7 @@ public final class SparBot {
 	private Random rng = new Random(1L);
 	private int strafeDir = 1, strafeTimer;
 	private int sinceHitDealt = 100, sinceHitTaken = 100, ownCombo, critChain;
-	private int shieldHoldTicks, gapRetreatTicks;
+	private int shieldHoldTicks, gapRetreatTicks, epTicks, potSplashTicks, potSplashSlot = -1;
 
 	public void setInverseDynamics(InverseDynamics idm) { this.idmRec.idm = idm; }
 
@@ -40,6 +41,7 @@ public final class SparBot {
 		this.sinceHitDealt = 100; this.sinceHitTaken = 100;
 		this.ownCombo = 0; this.critChain = 0;
 		this.shieldHoldTicks = 0; this.gapRetreatTicks = 0;
+		this.epTicks = 0; this.potSplashTicks = 0; this.potSplashSlot = -1;
 		this.idmRec.reset();
 	}
 
@@ -50,6 +52,7 @@ public final class SparBot {
 
 	public void tick(ServerPlayer bot, ServerPlayer opp, double floorY) {
 		body.sense(bot, opp, floorY);
+		epTicks++;
 		sinceHitDealt = Math.min(1000, sinceHitDealt + 1);
 		sinceHitTaken = Math.min(1000, sinceHitTaken + 1);
 		Arrays.fill(action, 0);
@@ -65,10 +68,12 @@ public final class SparBot {
 		int swordSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_SWORD);
 		int axeSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_AXE);
 		int gapSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_GAP);
+		int healPotSlot = InventoryObs.findHealPotSlot(bot);
+		int speedPotSlot = InventoryObs.findSpeedPotSlot(bot);
 		int shieldHotbar = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_SHIELD);
 		boolean hasOffhandShield = InventoryObs.isShield(bot.getOffhandItem());
 		boolean shieldReady = hasOffhandShield && InventoryObs.hasShieldReady(bot);
-		boolean smpKit = axeSlot >= 0 || gapSlot >= 0 || hasOffhandShield || shieldHotbar >= 0;
+		boolean smpKit = axeSlot >= 0 || gapSlot >= 0 || healPotSlot >= 0 || speedPotSlot >= 0 || hasOffhandShield || shieldHotbar >= 0;
 		int selSlot = bot.getInventory().getSelectedSlot();
 		float effHp = bot.getHealth() + bot.getAbsorptionAmount();
 
@@ -79,6 +84,29 @@ public final class SparBot {
 			} else {
 				action[ActionSpace.OFFHAND_SWAP] = 1;
 			}
+		}
+
+		// SMP Splash Potions: splash Swiftness at fight start and splash Instant Health II at feet when low HP!
+		if (smpKit && potSplashTicks == 0 && gapRetreatTicks == 0 && !bot.isUsingItem() && action[ActionSpace.OFFHAND_SWAP] == 0) {
+			if (epTicks <= 6 && speedPotSlot >= 0 && !bot.hasEffect(MobEffects.SPEED) && rng.nextFloat() < 0.70f) {
+				potSplashTicks = 10; potSplashSlot = speedPotSlot;
+			} else if (effHp <= 11f && healPotSlot >= 0 && sinceHitTaken <= 10 && (gapSlot < 0 || rng.nextFloat() < 0.65f)) {
+				potSplashTicks = 10; potSplashSlot = healPotSlot;
+			}
+		}
+		if (potSplashTicks > 0) {
+			potSplashTicks--;
+			if (potSplashSlot >= 0 && InventoryObs.isSplashPotion(bot.getInventory().getItem(potSplashSlot))) {
+				action[ActionSpace.YAW] = InverseDynamics.nearestBin(yawErr, ActionSpace.YAW_BINS);
+				action[ActionSpace.PITCH] = InverseDynamics.nearestBin(88f - bot.getXRot(), ActionSpace.PITCH_BINS);
+				action[ActionSpace.FORWARD] = 2;
+				action[ActionSpace.HOTBAR_SLOT] = potSplashSlot + 1;
+				if (selSlot == potSplashSlot && bot.getXRot() >= 68f) action[ActionSpace.USE_ITEM] = 1;
+				motor.step(ActionSpace.yawDegrees(action), ActionSpace.pitchDegrees(action));
+				body.act(bot, opp, action, motor.yawRate(), motor.pitchRate());
+				return;
+			}
+			potSplashTicks = 0; potSplashSlot = -1;
 		}
 
 		// SMP Gap-retreat behavior: when low HP and holding golden apples, turn away to sprint-jump create space then eat!

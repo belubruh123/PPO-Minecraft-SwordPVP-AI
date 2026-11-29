@@ -16,9 +16,13 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.player.*;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.AbstractThrownPotion;
 import net.minecraft.world.item.*;
+import net.minecraft.world.item.alchemy.PotionContents;
+import net.minecraft.world.item.alchemy.Potions;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.gamerules.*;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 import java.util.*;
@@ -170,6 +174,10 @@ public final class ArenaServer {
 		KnockbackLag.set(s.bot, plan.botPing, 1f);
 		KnockbackLag.setAgent(agent, plan.agentKnockLag);
 		s.setIdleNow(false);
+		// Remove any mid-air splash potions left over from the previous round.
+		AABB arenaBox = new AABB(s.arena.centerX - s.arena.radius - 4, s.arena.floorY - 6, s.arena.centerZ - s.arena.radius - 4,
+				s.arena.centerX + s.arena.radius + 4, s.arena.floorY + 24, s.arena.centerZ + s.arena.radius + 4);
+		for (AbstractThrownPotion pot : s.arena.level.getEntitiesOfClass(AbstractThrownPotion.class, arenaBox)) pot.discard();
 
 		double span = s.arena.radius * 0.35;
 		double ax = s.arena.centerX + (s.rng.nextDouble() * 2 - 1) * span;
@@ -309,14 +317,17 @@ public final class ArenaServer {
 		if (kit == EpisodePlan.KitMode.SMP_PHASE1) {
 			inv.setItem(slots[1], kitItem(Items.DIAMOND_AXE));
 			inv.setItem(slots[2], new ItemStack(Items.GOLDEN_APPLE, 3));
+			inv.setItem(slots[3], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			inv.setItem(slots[4], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			inv.setItem(slots[5], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.SWIFTNESS));
 			ItemStack shield = kitItem(Items.SHIELD);
 			if (!randomSlots || r.nextFloat() < 0.85f) {
 				p.setItemInHand(InteractionHand.OFF_HAND, shield);
 			} else {
-				inv.setItem(slots[3], shield);
+				inv.setItem(slots[6], shield);
 			}
-			// Start on sword 60% of the time, or another slot 40% so pointer-switching gets immediate experience.
-			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.60f) ? swordSlot : slots[1 + r.nextInt(3)]);
+			// Start on sword 65% of the time, or another item 35% so pointer-switching & speed-pot starts get immediate experience.
+			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.65f) ? swordSlot : slots[1 + r.nextInt(5)]);
 		} else {
 			inv.setSelectedSlot(swordSlot);
 		}
@@ -392,9 +403,14 @@ public final class ArenaServer {
 		else if (a == s.bot) CombatLog.botSwung(crit, chg > 0.9f && spr);
 	}
 
-	public static void onDamage(LivingEntity victim, DamageSource src, float dealt) {
+	public static void onDamage(LivingEntity victim, DamageSource src, float dealt, boolean blocked) {
 		ArenaServer s = active; if (s == null || s.bot == null || src.getEntity() == null) return;
 		Entity a = src.getEntity();
+		if (blocked) {
+			if (victim.getUUID().equals(s.agentId) && a == s.bot) CombatLog.agentBlockedBot();
+			return;
+		}
+		if (dealt <= 0f) return;
 		if (victim == s.bot && a.getUUID().equals(s.agentId)) {
 			CombatLog.agentDamagedBot(dealt);
 			if (s.activePilot != null) s.activePilot.hitTaken(); else s.sparBot.hitTaken();

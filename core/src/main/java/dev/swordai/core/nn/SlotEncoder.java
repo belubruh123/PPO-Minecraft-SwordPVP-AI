@@ -27,7 +27,8 @@ public final class SlotEncoder {
 	public final Dense slotKey;
 	public final Dense slotAttn;
 	public final Dense ptrQuery;
-	public final Dense ptrKeep;
+	/** Learnable hold-current-item hysteresis bias added to the currently selected hotbar slot (prevents hotbar panic loops). */
+	public final Param holdBias;
 
 	public SlotEncoder(ParamSet ps, String name, int topWidth, Random rng) {
 		float relu = (float) Math.sqrt(2.0);
@@ -36,16 +37,28 @@ public final class SlotEncoder {
 		Arrays.fill(slotIn.bias.w, 0.05f);
 		slotKey = new Dense(ps, name + ".key", SLOT_DIM, SLOT_DIM, rng, 1f);
 		slotAttn = new Dense(ps, name + ".attn", SLOT_DIM, 1, rng, 0.1f);
-		// Zero-init pointer query & keep weights (+3.2f keep bias -> ~92% keep when 2 other items exist, 100% when only 1 item).
+		// True AlphaStar Target-Item Pointer: scores ALL trained hotbar items including held slot, with +3.0f stickiness bias on SF_SELECTED.
 		ptrQuery = new Dense(ps, name + ".ptrQ", topWidth, SLOT_DIM, rng, 0f);
-		ptrKeep = new Dense(ps, name + ".ptrKeep", topWidth, 1, rng, 0f);
-		ptrKeep.bias.w[0] = 3.2f;
+		holdBias = ps.add(name + ".hold.b", 1);
+		holdBias.w[0] = 3.0f;
+	}
+
+	/** Strict Phase-1 trained item filter: masks untrained items (Pearls/Webs/Totems/Armor/Other) from BOTH pointer & kitCtx to eliminate real-server OOD drift. */
+	public static boolean isPhase1Usable(float[] slots, int off) {
+		return slots[off + ObsSpec.SF_PRESENT] >= 0.5f
+				&& (slots[off + ObsSpec.SF_SWORD] >= 0.5f
+				|| slots[off + ObsSpec.SF_AXE] >= 0.5f
+				|| slots[off + ObsSpec.SF_SHIELD] >= 0.5f
+				|| slots[off + ObsSpec.SF_GAP] >= 0.5f
+				|| slots[off + ObsSpec.SF_POTION] >= 0.5f);
 	}
 
 	public final class Cache {
 		final boolean[] encoded = new boolean[ObsSpec.TOTAL_SLOTS];
 		final boolean[] present = new boolean[ObsSpec.TOTAL_SLOTS];
 		public final boolean[] masked = new boolean[ObsSpec.HOTBAR_SLOTS];
+		public final boolean[] selected = new boolean[ObsSpec.HOTBAR_SLOTS];
+		public boolean keepMasked;
 		final float[][] emb = new float[ObsSpec.TOTAL_SLOTS][SLOT_DIM];
 		final float[][] key = new float[ObsSpec.HOTBAR_SLOTS][SLOT_DIM];
 		final float[] attnLogit = new float[ObsSpec.TOTAL_SLOTS];
@@ -53,8 +66,14 @@ public final class SlotEncoder {
 		final int[] maxIdx = new int[SLOT_DIM];
 		public final float[] kitCtx = new float[KIT_DIM];
 		final float[] query = new float[SLOT_DIM];
-		final float[] keepOut = new float[1];
 		int presentCount;
+
+		/** Whether another tick has the exact same unmasked HOTBAR_SLOT action support (for CAPS smoothness). */
+		public boolean sameHotbarMask(Cache other) {
+			if (keepMasked != other.keepMasked) return false;
+			for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (masked[i] != other.masked[i]) return false;
+			return true;
+		}
 	}
 
 	public final class Scratch {
@@ -62,7 +81,6 @@ public final class SlotEncoder {
 		final float[] dEmbTmp = new float[SLOT_DIM];
 		final float[] dKey = new float[SLOT_DIM];
 		final float[] dQ = new float[SLOT_DIM];
-		final float[] dKeep = new float[1];
 		final float[] dTopTmp;
 		final float[] dAttnW = new float[ObsSpec.TOTAL_SLOTS];
 		final float[] dAttnL = new float[1];
@@ -76,54 +94,54 @@ public final class SlotEncoder {
 	public Cache newCache() { return new Cache(); }
 	public Scratch newScratch() { return new Scratch(ptrQuery.in); }
 
-	/** Encodes all active slots and writes the permutation-invariant {@link #KIT_DIM} kit context into {@code c.kitCtx}. */
+	/** Encodes active Phase-1 hotbar + offhand slots and writes permutation-invariant {@link #KIT_DIM} kit context into {@code c.kitCtx}. */
 	public void encodeSlots(float[] slots, Cache c, Scratch s) {
 		Arrays.fill(c.kitCtx, 0f);
 		Arrays.fill(c.attnWeight, 0f);
 		Arrays.fill(c.maxIdx, -1);
 		c.presentCount = 0;
+		int unmaskedHotbar = 0;
 
 		float maxA = Float.NEGATIVE_INFINITY;
 		for (int i = 0; i < ObsSpec.TOTAL_SLOTS; i++) {
 			int off = i * ObsSpec.SLOT_FEATS;
-			boolean pres = slots[off + ObsSpec.SF_PRESENT] >= 0.5f;
-			c.present[i] = pres;
+			// Phase 1 ignores backpack (10..36) and untrained item categories so real SMP server inventories cause zero OOD corruption.
+			boolean usable = i <= ObsSpec.OFFHAND_SLOT && isPhase1Usable(slots, off);
+			c.present[i] = usable;
 			if (i < ObsSpec.HOTBAR_SLOTS) {
-				boolean selected = slots[off + ObsSpec.SF_SELECTED] >= 0.5f;
-				// Mask empty bare-fist slots and the already-held slot so exploration only chooses real item switches.
-				c.masked[i] = !pres || selected;
+				c.selected[i] = slots[off + ObsSpec.SF_SELECTED] >= 0.5f;
+				c.masked[i] = !usable;
+				if (usable) unmaskedHotbar++;
 			}
-			boolean need = pres;
-			c.encoded[i] = need;
-			if (!need) continue;
+			c.encoded[i] = usable;
+			if (!usable) continue;
 
 			float[] ei = c.emb[i];
 			slotIn.forward(slots, off, ei, 0);
 			for (int j = 0; j < SLOT_DIM; j++) if (ei[j] < 0f) ei[j] = 0f;
-			if (i < ObsSpec.HOTBAR_SLOTS && !c.masked[i]) {
+			if (i < ObsSpec.HOTBAR_SLOTS) {
 				slotKey.forward(ei, 0, c.key[i], 0);
 			}
-			if (pres) {
-				slotAttn.forward(ei, 0, s.tmp1, 0);
-				float a = s.tmp1[0];
-				c.attnLogit[i] = a;
-				if (a > maxA) maxA = a;
-				if (c.presentCount == 0) {
-					for (int j = 0; j < SLOT_DIM; j++) {
+			slotAttn.forward(ei, 0, s.tmp1, 0);
+			float a = s.tmp1[0];
+			c.attnLogit[i] = a;
+			if (a > maxA) maxA = a;
+			if (c.presentCount == 0) {
+				for (int j = 0; j < SLOT_DIM; j++) {
+					c.kitCtx[SLOT_DIM + j] = ei[j];
+					c.maxIdx[j] = i;
+				}
+			} else {
+				for (int j = 0; j < SLOT_DIM; j++) {
+					if (ei[j] > c.kitCtx[SLOT_DIM + j]) {
 						c.kitCtx[SLOT_DIM + j] = ei[j];
 						c.maxIdx[j] = i;
 					}
-				} else {
-					for (int j = 0; j < SLOT_DIM; j++) {
-						if (ei[j] > c.kitCtx[SLOT_DIM + j]) {
-							c.kitCtx[SLOT_DIM + j] = ei[j];
-							c.maxIdx[j] = i;
-						}
-					}
 				}
-				c.presentCount++;
 			}
+			c.presentCount++;
 		}
+		c.keepMasked = unmaskedHotbar > 0;
 
 		if (c.presentCount > 0) {
 			float sum = 0f;
@@ -144,11 +162,15 @@ public final class SlotEncoder {
 		}
 	}
 
-	/** Writes the permutation-equivariant {@code HOTBAR_SLOT} logits (0=keep, 1..9=hotbar slots 0..8, empty/selected masked). */
+	/**
+	 * Writes permutation-equivariant Target-Item Pointer logits for {@code HOTBAR_SLOT}:
+	 * scores every trained hotbar item 1..9 (including currently held slot with {@link #holdBias} stickiness);
+	 * action 0 (keep) is only unmasked when no trained hotbar item is present.
+	 */
 	public void writePointerLogits(float[] top, float[] logitsOut, Cache c) {
 		ptrQuery.forward(top, 0, c.query, 0);
-		ptrKeep.forward(top, 0, c.keepOut, 0);
-		logitsOut[HOTBAR_OFF] = c.keepOut[0];
+		logitsOut[HOTBAR_OFF] = c.keepMasked ? MASK_LOGIT : 0f;
+		float hb = holdBias.w[0];
 		for (int sl = 0; sl < ObsSpec.HOTBAR_SLOTS; sl++) {
 			if (c.masked[sl]) {
 				logitsOut[HOTBAR_OFF + 1 + sl] = MASK_LOGIT;
@@ -157,26 +179,26 @@ public final class SlotEncoder {
 			float dot = 0f;
 			float[] ks = c.key[sl];
 			for (int j = 0; j < SLOT_DIM; j++) dot += c.query[j] * ks[j];
-			logitsOut[HOTBAR_OFF + 1 + sl] = dot * INV_SQRT_D;
+			logitsOut[HOTBAR_OFF + 1 + sl] = dot * INV_SQRT_D + (c.selected[sl] ? hb : 0f);
 		}
 	}
 
 	/**
 	 * Step 1 of backward (BEFORE MoE backward): backpropagates {@code dLogits[HOTBAR_OFF..HOTBAR_OFF+10)}
-	 * through {@code ptrKeep} and {@code ptrQuery}, ACCUMULATING into {@code dTop[0..topWidth)} and {@code grads}.
+	 * through {@code holdBias} and {@code ptrQuery}, ACCUMULATING into {@code dTop[0..topWidth)} and {@code grads}.
 	 */
 	public void backwardPointerTop(float[] top, float[] dLogits, Cache c, Scratch s, float[] dTop, float[][] grads) {
-		s.dKeep[0] = dLogits[HOTBAR_OFF];
-		ptrKeep.backward(top, 0, s.dKeep, 0, s.dTopTmp, 0, grads);
-		for (int i = 0; i < dTop.length; i++) dTop[i] += s.dTopTmp[i];
-
 		Arrays.fill(s.dQ, 0f);
+		float dHold = 0f;
 		for (int sl = 0; sl < ObsSpec.HOTBAR_SLOTS; sl++) {
 			if (c.masked[sl]) continue;
-			float dl = dLogits[HOTBAR_OFF + 1 + sl] * INV_SQRT_D;
+			float dlRaw = dLogits[HOTBAR_OFF + 1 + sl];
+			if (c.selected[sl]) dHold += dlRaw;
+			float dl = dlRaw * INV_SQRT_D;
 			float[] ks = c.key[sl];
 			for (int j = 0; j < SLOT_DIM; j++) s.dQ[j] += dl * ks[j];
 		}
+		grads[holdBias.id][0] += dHold;
 		ptrQuery.backward(top, 0, s.dQ, 0, s.dTopTmp, 0, grads);
 		for (int i = 0; i < dTop.length; i++) dTop[i] += s.dTopTmp[i];
 	}

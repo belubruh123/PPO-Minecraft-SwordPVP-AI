@@ -21,9 +21,10 @@ public final class MoveSearch {
 		S_FLY_OUT(2, 0, 0, 1, 1, 4),
 		UPPERCUT_CHASE(1, 0, 1, 1, 1, 6),
 		// SMP Phase 1 macros (only tested when kit contains the required item; evaluated purely by arena dmg/KO outcome)
-		RAISE_SHIELD(2, 0, 0, 0, 0, 10),
+		RAISE_SHIELD(2, 0, 0, 0, 0, 12),
 		AXE_BREAK_SWORD_CRIT(1, 0, 1, 0, 1, 22),
-		BACK_AND_EAT_GAP(2, 0, 0, 1, 0, 52);
+		BACK_AND_EAT_GAP(2, 0, 0, 1, 0, 52),
+		SPLASH_HEAL_POT(2, 0, 0, 0, 0, 12);
 
 		public final int forward, strafe, sprint, jump, attack, macroTicks;
 		Candidate(int f, int st, int sp, int j, int a, int mt) {
@@ -31,24 +32,30 @@ public final class MoveSearch {
 		}
 
 		public boolean isSmpMacro() {
-			return this == RAISE_SHIELD || this == AXE_BREAK_SWORD_CRIT || this == BACK_AND_EAT_GAP;
+			return this == RAISE_SHIELD || this == AXE_BREAK_SWORD_CRIT || this == BACK_AND_EAT_GAP || this == SPLASH_HEAL_POT;
 		}
 
 		/** Legacy sword-only helper (no item slots). */
 		public void apply(int[] action, int tick, boolean canHit, boolean falling) {
-			apply(action, tick, canHit, canHit, falling, -1, -1, -1, -1, false, false, false, true, false, -1);
+			apply(action, tick, canHit, canHit, falling, -1, -1, -1, -1, -1, false, false, false, true, false, false, 0f, -1);
+		}
+
+		/** Helper returning Target-Item Pointer action (1..9 = desired item slot; 0 only when no trained slot known). */
+		private static int ptr(int targetSlot, int fallbackSlot) {
+			int s = targetSlot >= 0 ? targetSlot : fallbackSlot;
+			return s >= 0 && s < ObsSpec.HOTBAR_SLOTS ? (s + 1) : 0;
 		}
 
 		/**
-		 * Applies macro on movement/item heads (leaves aim untouched except escape-turn during BACK_AND_EAT_GAP).
-		 * {@code seenOppUsing} comes from the actor's own delayed observation so supervised Axe switches match real cues.
+		 * Applies macro on movement/item heads (leaves aim untouched except escape-turn during BACK_AND_EAT_GAP
+		 * and foot-splash pitch-down during SPLASH_HEAL_POT). Emits Target-Item Pointer slot IDs (1..9) on every tick!
 		 */
 		public void apply(int[] action, int tick, boolean canHit, boolean inReachAimed, boolean falling,
-				int curSlot, int swordSlot, int axeSlot, int gapSlot, boolean hasShield, boolean oppShieldUp,
-				boolean seenOppUsing, boolean facingEnemy, boolean gapDone, int awayYawBin) {
+				int curSlot, int swordSlot, int axeSlot, int gapSlot, int healPotSlot, boolean hasShield, boolean oppShieldUp,
+				boolean seenOppUsing, boolean facingEnemy, boolean gapDone, boolean potDone, float myPitchDeg, int awayYawBin) {
 			if (forward < 0) return;
 			action[ActionSpace.USE_ITEM] = 0;
-			action[ActionSpace.HOTBAR_SLOT] = 0;
+			action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
 			action[ActionSpace.OFFHAND_SWAP] = 0;
 			action[ActionSpace.INVENTORY] = 0;
 
@@ -58,6 +65,7 @@ public final class MoveSearch {
 				action[ActionSpace.SPRINT] = 0;
 				action[ActionSpace.JUMP] = 0;
 				action[ActionSpace.ATTACK] = 0;
+				action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
 				action[ActionSpace.USE_ITEM] = hasShield ? 1 : 0;
 				return;
 			}
@@ -69,38 +77,32 @@ public final class MoveSearch {
 				if ((seenOppUsing || oppShieldUp) && axeSlot >= 0) {
 					if (curSlot != axeSlot) {
 						// Switch to Axe once actor observation sees SC_OPP_USING=1 (human reaction delay consistent!).
-						if (seenOppUsing || tick >= 4) action[ActionSpace.HOTBAR_SLOT] = axeSlot + 1;
+						action[ActionSpace.HOTBAR_SLOT] = (seenOppUsing || tick >= 4) ? (axeSlot + 1) : ptr(curSlot, swordSlot);
 						action[ActionSpace.ATTACK] = 0;
 					} else {
-						// Vanilla Minecraft disables a raised shield on ANY axe hit (no 0.90 charge wait needed!).
+						// Stay locked on Axe and disable raised shield on ANY axe hit (no 0.90 charge wait needed!).
+						action[ActionSpace.HOTBAR_SLOT] = axeSlot + 1;
 						action[ActionSpace.ATTACK] = (oppShieldUp && inReachAimed) ? 1 : 0;
 					}
 				} else {
-					if (swordSlot >= 0 && curSlot != swordSlot) {
-						action[ActionSpace.HOTBAR_SLOT] = swordSlot + 1;
-						action[ActionSpace.ATTACK] = 0;
-					} else {
-						action[ActionSpace.ATTACK] = canHit ? 1 : 0;
-					}
+					action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
+					action[ActionSpace.ATTACK] = (swordSlot < 0 || curSlot == swordSlot) && canHit ? 1 : 0;
 				}
 				return;
 			}
 			if (this == BACK_AND_EAT_GAP) {
-				if (gapDone) {
+				if (gapDone || gapSlot < 0) {
 					// Golden Apple finished -> draw Sword immediately and re-engage!
 					action[ActionSpace.FORWARD] = 1;
 					action[ActionSpace.STRAFE] = 0;
 					action[ActionSpace.SPRINT] = 1;
 					action[ActionSpace.JUMP] = 0;
 					action[ActionSpace.USE_ITEM] = 0;
-					if (swordSlot >= 0 && curSlot != swordSlot) {
-						action[ActionSpace.HOTBAR_SLOT] = swordSlot + 1;
-						action[ActionSpace.ATTACK] = 0;
-					} else {
-						action[ActionSpace.ATTACK] = canHit ? 1 : 0;
-					}
+					action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
+					action[ActionSpace.ATTACK] = (swordSlot < 0 || curSlot == swordSlot) && canHit ? 1 : 0;
 					return;
 				}
+				action[ActionSpace.HOTBAR_SLOT] = gapSlot + 1;
 				if (tick < 12 && awayYawBin >= 0) {
 					// Sprint-jump 180 deg away first to create safe Golden Apple eating distance.
 					action[ActionSpace.YAW] = awayYawBin;
@@ -109,7 +111,6 @@ public final class MoveSearch {
 					action[ActionSpace.SPRINT] = 1;
 					action[ActionSpace.JUMP] = (tick % 3 == 0) ? 1 : 0;
 					action[ActionSpace.ATTACK] = 0;
-					if (tick == 0 && gapSlot >= 0 && curSlot != gapSlot) action[ActionSpace.HOTBAR_SLOT] = gapSlot + 1;
 				} else {
 					// Always move AWAY from opponent while eating (S if facing them, W if facing away!).
 					action[ActionSpace.FORWARD] = facingEnemy ? 2 : 1;
@@ -117,17 +118,36 @@ public final class MoveSearch {
 					action[ActionSpace.SPRINT] = 0;
 					action[ActionSpace.JUMP] = 0;
 					action[ActionSpace.ATTACK] = 0;
-					if (gapSlot >= 0 && curSlot != gapSlot) {
-						action[ActionSpace.HOTBAR_SLOT] = gapSlot + 1;
-						action[ActionSpace.USE_ITEM] = 0;
-					} else {
-						action[ActionSpace.USE_ITEM] = gapSlot >= 0 ? 1 : 0;
-					}
+					action[ActionSpace.USE_ITEM] = (curSlot == gapSlot) ? 1 : 0;
 				}
 				return;
 			}
+			if (this == SPLASH_HEAL_POT) {
+				if (potDone || healPotSlot < 0) {
+					// Splash potion thrown -> draw Sword and snap pitch back up to horizon!
+					action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
+					if (myPitchDeg > 25f) action[ActionSpace.PITCH] = 0; // -18 deg/tick back up
+					action[ActionSpace.FORWARD] = 1;
+					action[ActionSpace.STRAFE] = 0;
+					action[ActionSpace.SPRINT] = 1;
+					action[ActionSpace.JUMP] = 0;
+					action[ActionSpace.USE_ITEM] = 0;
+					action[ActionSpace.ATTACK] = (swordSlot < 0 || curSlot == swordSlot) && canHit ? 1 : 0;
+					return;
+				}
+				// Select Heal Pot, look straight down (+18 deg/tick), and throw directly at own feet once pitch >= 68 deg!
+				action[ActionSpace.HOTBAR_SLOT] = healPotSlot + 1;
+				action[ActionSpace.PITCH] = ActionSpace.PITCH_BINS.length - 1; // +18 deg/tick straight down
+				action[ActionSpace.FORWARD] = 2;
+				action[ActionSpace.STRAFE] = 0;
+				action[ActionSpace.SPRINT] = 0;
+				action[ActionSpace.JUMP] = 0;
+				action[ActionSpace.ATTACK] = 0;
+				action[ActionSpace.USE_ITEM] = (curSlot == healPotSlot && myPitchDeg >= 68f) ? 1 : 0;
+				return;
+			}
 
-			// If spawned/stuck holding a non-weapon (Gap/Empty) during a melee macro, draw Sword on tick 0 cleanly.
+			// If spawned/stuck holding a non-weapon (Gap/Pot/Empty) during a melee macro, draw Sword on tick 0 cleanly.
 			if (tick == 0 && swordSlot >= 0 && curSlot >= 0 && curSlot != swordSlot && curSlot != axeSlot) {
 				action[ActionSpace.HOTBAR_SLOT] = swordSlot + 1;
 				action[ActionSpace.FORWARD] = forward;
@@ -172,6 +192,7 @@ public final class MoveSearch {
 		private final int[] kfCount;
 		private final byte[][][] kfPeri, kfFovea, kfAct;
 		private final float[][][] kfVec, kfSlots, kfTerrain, kfHist, kfSeen, kfHPrev;
+		private final int[][] kfMask;
 		private int ci, ri;
 
 		SearchJob(Moment m, int lag, SwordNet opponent) {
@@ -190,6 +211,7 @@ public final class MoveSearch {
 			this.kfSeen = new float[nc][MAX_KEYFRAMES][];
 			this.kfHPrev = new float[nc][MAX_KEYFRAMES][];
 			this.kfAct = new byte[nc][MAX_KEYFRAMES][ActionSpace.HEADS];
+			this.kfMask = new int[nc][MAX_KEYFRAMES];
 		}
 
 		private static Candidate[] candidatesFor(Moment m) {
@@ -206,7 +228,7 @@ public final class MoveSearch {
 			}
 			if (m.kind == Kind.LOW_HP_GAP) {
 				return new Candidate[] {
-						Candidate.CURRENT_POLICY, Candidate.BACK_AND_EAT_GAP, Candidate.RAISE_SHIELD, Candidate.S_FLY_OUT
+						Candidate.CURRENT_POLICY, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP, Candidate.RAISE_SHIELD, Candidate.S_FLY_OUT
 				};
 			}
 			if (m.kind == Kind.DRAW_SWORD) {
@@ -227,18 +249,26 @@ public final class MoveSearch {
 		public Candidate currentCandidate() { return cands[Math.min(ci, cands.length - 1)]; }
 
 		public void noteFirstStep(Obs obs, float[] histIn, float[] seenIn, float[] hIn, int[] a) {
-			noteStep(0, obs, histIn, seenIn, hIn, a);
+			noteStep(0, -1, false, obs, histIn, seenIn, hIn, a);
 		}
 
-		/** Captures tick-0 plus multi-step SMP transition keyframes (slot switch, axe break swing, continuous gap/shield hold). */
+		/** Legacy overload without curSlot/potDone (keeps unit test compatibility). */
 		public void noteStep(int tick, Obs obs, float[] histIn, float[] seenIn, float[] hIn, int[] a) {
+			noteStep(tick, -1, false, obs, histIn, seenIn, hIn, a);
+		}
+
+		/** Captures tick-0 plus multi-step SMP transition keyframes (real slot switches, axe breaks, sustained shield/gap hold, foot-splash pot). */
+		public void noteStep(int tick, int curSlot, boolean potDone, Obs obs, float[] histIn, float[] seenIn, float[] hIn, int[] a) {
 			if (ci >= cands.length || ri > 0 || kfCount[ci] >= MAX_KEYFRAMES || obs == null) return;
 			Candidate c = cands[ci];
-			boolean skipWaitTick0 = (tick == 0 && c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.HOTBAR_SLOT] == 0 && a[ActionSpace.ATTACK] == 0);
+			int hb = a[ActionSpace.HOTBAR_SLOT];
+			boolean switchedSlot = hb >= 1 && hb <= ObsSpec.HOTBAR_SLOTS && (curSlot < 0 || hb - 1 != curSlot);
+			boolean skipWaitTick0 = (tick == 0 && c == Candidate.AXE_BREAK_SWORD_CRIT && !switchedSlot && a[ActionSpace.ATTACK] == 0);
 			boolean take = (tick == 0 && !skipWaitTick0)
-					|| (a[ActionSpace.HOTBAR_SLOT] != 0)
+					|| switchedSlot
 					|| (c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.ATTACK] == 1)
-					|| (a[ActionSpace.USE_ITEM] == 1 && (tick == 2 || tick == 14 || tick == 22 || tick == 32));
+					|| (c == Candidate.SPLASH_HEAL_POT && (tick == 1 || tick == 2 || a[ActionSpace.USE_ITEM] == 1))
+					|| (a[ActionSpace.USE_ITEM] == 1 && (tick == 2 || tick == 6 || tick == 14 || tick == 24));
 			if (!take) return;
 			int k = kfCount[ci]++;
 			kfPeri[ci][k] = obs.peri.clone();
@@ -249,6 +279,7 @@ public final class MoveSearch {
 			kfHist[ci][k] = histIn.clone();
 			kfSeen[ci][k] = seenIn.clone();
 			kfHPrev[ci][k] = hIn.clone();
+			kfMask[ci][k] = SUPERVISE_HEADS | ((c == Candidate.SPLASH_HEAL_POT && (!potDone || a[ActionSpace.USE_ITEM] == 1)) ? (1 << ActionSpace.PITCH) : 0);
 			for (int h = 0; h < ActionSpace.HEADS; h++) kfAct[ci][k][h] = (byte) a[h];
 		}
 
@@ -285,11 +316,13 @@ public final class MoveSearch {
 	private final float[][] tHist = new float[TARGET_CAP][ObsMemory.HIST], tSeen = new float[TARGET_CAP][ObsMemory.SEEN];
 	private final float[][] tHPrev = new float[TARGET_CAP][ObsMemory.GRU_HIDDEN];
 	private final byte[][] tAction = new byte[TARGET_CAP][ActionSpace.HEADS];
+	private final int[] tHeadMask = new int[TARGET_CAP];
 	private final byte[][] bPeri = new byte[BATCH][], bFovea = new byte[BATCH][], bAct = new byte[BATCH][];
 	private final float[][] bVec = new float[BATCH][], bSlots = new float[BATCH][], bTerrain = new float[BATCH][];
 	private final float[][] bHist = new float[BATCH][], bSeen = new float[BATCH][], bHPrev = new float[BATCH][];
+	private final int[] bMask = new int[BATCH];
 	private int tSize, tNext;
-	private long searchesDone, targetsFound;
+	private long searchesDone, targetsFound, potWins;
 	private final long[] kindWins = new long[Kind.values().length];
 
 	public void recordMoment(Kind kind, double[] state, Obs obs, float[] histIn, float[] seenIn, float[] hIn) {
@@ -311,6 +344,7 @@ public final class MoveSearch {
 	public String smpWinsSummary() {
 		return "ax=" + kindWins[Kind.OPP_SHIELD_UP.ordinal()]
 				+ " gp=" + kindWins[Kind.LOW_HP_GAP.ordinal()]
+				+ " pot=" + potWins
 				+ " drw=" + kindWins[Kind.DRAW_SWORD.ordinal()];
 	}
 
@@ -344,10 +378,12 @@ public final class MoveSearch {
 			System.arraycopy(job.kfSeen[win][k], 0, tSeen[i], 0, ObsMemory.SEEN);
 			System.arraycopy(job.kfHPrev[win][k], 0, tHPrev[i], 0, ObsMemory.GRU_HIDDEN);
 			System.arraycopy(job.kfAct[win][k], 0, tAction[i], 0, ActionSpace.HEADS);
+			tHeadMask[i] = job.kfMask[win][k];
 			tNext = (tNext + 1) % TARGET_CAP; tSize = Math.min(tSize + 1, TARGET_CAP);
 		}
 		targetsFound++;
 		kindWins[job.moment.kind.ordinal()]++;
+		if (job.cands[win] == Candidate.SPLASH_HEAL_POT) potWins++;
 		return true;
 	}
 
@@ -360,8 +396,9 @@ public final class MoveSearch {
 				bPeri[i] = tPeri[idx]; bFovea[i] = tFovea[idx]; bVec[i] = tVec[idx];
 				bSlots[i] = tSlots[idx]; bTerrain[i] = tTerrain[idx];
 				bHist[i] = tHist[idx]; bSeen[i] = tSeen[idx]; bHPrev[i] = tHPrev[idx]; bAct[i] = tAction[idx];
+				bMask[i] = tHeadMask[idx];
 			}
-			ceSum += ppo.supervisedStep(actor, bPeri, bFovea, bVec, bSlots, bTerrain, bHist, bSeen, bHPrev, bAct, n, lr, SUPERVISE_HEADS);
+			ceSum += ppo.supervisedStep(actor, bPeri, bFovea, bVec, bSlots, bTerrain, bHist, bSeen, bHPrev, bAct, bMask, n, lr, SUPERVISE_HEADS);
 		}
 		return ceSum / steps;
 	}

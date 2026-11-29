@@ -230,7 +230,9 @@ public final class SwordNet {
 
 	public void conditionUse(Workspace ws, StepCache sc, int[] action) {
 		Arrays.fill(sc.arUseIn, 0f);
-		int switched = (action[ActionSpace.HOTBAR_SLOT] != 0 || action[ActionSpace.OFFHAND_SWAP] == 1) ? 1 : 0;
+		int hb = action[ActionSpace.HOTBAR_SLOT];
+		boolean changedSlot = hb >= 1 && hb <= ObsSpec.HOTBAR_SLOTS && !sc.slotCache.selected[hb - 1];
+		int switched = (changedSlot || action[ActionSpace.OFFHAND_SWAP] == 1) ? 1 : 0;
 		sc.arUseIn[switched] = 1f;
 		sc.arUseIn[2 + action[ActionSpace.OFFHAND_SWAP]] = 1f;
 		arUse.forward(sc.arUseIn, 0, ws.arOut, 0);
@@ -240,7 +242,9 @@ public final class SwordNet {
 
 	public void conditionAttack(Workspace ws, StepCache sc, int[] action) {
 		Arrays.fill(sc.arAttackIn, 0f);
-		int switched = (action[ActionSpace.HOTBAR_SLOT] != 0 || action[ActionSpace.OFFHAND_SWAP] == 1) ? 1 : 0;
+		int hb = action[ActionSpace.HOTBAR_SLOT];
+		boolean changedSlot = hb >= 1 && hb <= ObsSpec.HOTBAR_SLOTS && !sc.slotCache.selected[hb - 1];
+		int switched = (changedSlot || action[ActionSpace.OFFHAND_SWAP] == 1) ? 1 : 0;
 		sc.arAttackIn[action[ActionSpace.FORWARD]] = 1f;
 		sc.arAttackIn[3 + action[ActionSpace.SPRINT]] = 1f;
 		sc.arAttackIn[5 + action[ActionSpace.JUMP]] = 1f;

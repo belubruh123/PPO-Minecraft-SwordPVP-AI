@@ -2,10 +2,14 @@ package dev.swordai.server;
 
 import dev.swordai.core.rl.ObsSpec;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.tags.ItemTags;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.*;
+import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
@@ -27,6 +31,44 @@ public final class InventoryObs {
 	public static boolean isAxe(ItemStack s) { return !s.isEmpty() && s.is(ItemTags.AXES); }
 	public static boolean isShield(ItemStack s) { return !s.isEmpty() && s.is(Items.SHIELD); }
 	public static boolean isGap(ItemStack s) { return !s.isEmpty() && (s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE)); }
+	public static boolean isPotion(ItemStack s) { return !s.isEmpty() && s.getItem() instanceof PotionItem; }
+	public static boolean isSplashPotion(ItemStack s) { return !s.isEmpty() && s.getItem() instanceof SplashPotionItem; }
+
+	/** Encodes potion functional class into SF_TIER so SlotEncoder cleanly distinguishes Heal, Strength, Speed, Utility, and Debuff potions. */
+	public static float potionKindTier(ItemStack s) {
+		PotionContents pc = s.get(DataComponents.POTION_CONTENTS);
+		if (pc == null) return 0.20f;
+		for (MobEffectInstance eff : pc.getAllEffects()) {
+			if (eff.getEffect().equals(MobEffects.INSTANT_HEALTH) || eff.getEffect().equals(MobEffects.REGENERATION)) return 1.0f;
+			if (eff.getEffect().equals(MobEffects.STRENGTH)) return 0.70f;
+			if (eff.getEffect().equals(MobEffects.SPEED)) return 0.40f;
+			if (eff.getEffect().equals(MobEffects.INSTANT_DAMAGE) || eff.getEffect().equals(MobEffects.POISON)
+					|| eff.getEffect().equals(MobEffects.SLOWNESS) || eff.getEffect().equals(MobEffects.WEAKNESS)) return 0.10f;
+		}
+		return 0.20f;
+	}
+
+	public static boolean isHealPot(ItemStack s) { return isSplashPotion(s) && potionKindTier(s) >= 0.95f; }
+	public static boolean isSpeedPot(ItemStack s) { return isSplashPotion(s) && potionKindTier(s) >= 0.35f && potionKindTier(s) <= 0.45f; }
+
+	public static int findHealPotSlot(Player p) {
+		Inventory inv = p.getInventory();
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isHealPot(inv.getItem(i))) return i;
+		return -1;
+	}
+
+	public static int findSpeedPotSlot(Player p) {
+		Inventory inv = p.getInventory();
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isSpeedPot(inv.getItem(i))) return i;
+		return -1;
+	}
+
+	public static int countPotions(Player p) {
+		Inventory inv = p.getInventory();
+		int c = 0;
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isPotion(inv.getItem(i))) c += inv.getItem(i).getCount();
+		return c;
+	}
 
 	/** Returns 0..8 hotbar slot index holding the first item matching category {@code sfCat}, or -1. */
 	public static int findHotbarSlot(Player p, int sfCat) {
@@ -98,6 +140,7 @@ public final class InventoryObs {
 
 	private static float tierOf(ItemStack s) {
 		Item item = s.getItem();
+		if (item instanceof PotionItem) return potionKindTier(s);
 		if (item == Items.NETHERITE_SWORD || item == Items.NETHERITE_AXE || item == Items.ENCHANTED_GOLDEN_APPLE) return 1.0f;
 		if (item == Items.DIAMOND_SWORD || item == Items.DIAMOND_AXE) return 0.85f;
 		if (item == Items.IRON_SWORD || item == Items.IRON_AXE || item == Items.GOLDEN_APPLE) return 0.65f;

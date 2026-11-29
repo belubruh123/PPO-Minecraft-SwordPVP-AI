@@ -250,12 +250,15 @@ public final class ReplicaBody {
 			clientCooldown = 0;
 		}
 
-		// 3. Right-click USE_ITEM (vanilla Shield raise / Golden Apple eat)
+		// 3. Right-click USE_ITEM (vanilla Shield raise / Golden Apple eat / Splash & Drinkable Potions)
 		boolean wantsUse = action[ActionSpace.USE_ITEM] == 1 && action[ActionSpace.ATTACK] == 0;
 		if (wantsUse) {
 			if (!body.isUsingItem()) {
 				ItemStack mh = body.getMainHandItem(), oh = body.getOffhandItem();
-				if (InventoryObs.isGap(mh) || (InventoryObs.isShield(mh) && !body.getCooldowns().isOnCooldown(mh))) {
+				if (InventoryObs.isSplashPotion(mh)) {
+					mh.use(body.level(), body, InteractionHand.MAIN_HAND);
+				} else if (InventoryObs.isGap(mh) || InventoryObs.isPotion(mh)
+						|| (InventoryObs.isShield(mh) && !body.getCooldowns().isOnCooldown(mh))) {
 					body.startUsingItem(InteractionHand.MAIN_HAND);
 				} else if (InventoryObs.isShield(oh) && !body.getCooldowns().isOnCooldown(oh)) {
 					body.startUsingItem(InteractionHand.OFF_HAND);

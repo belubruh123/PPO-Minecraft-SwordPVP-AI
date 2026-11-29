@@ -232,12 +232,12 @@ public final class LeagueLearner {
 		Map<String, float[][]> loaded = readParamMap(in, actor.params);
 		boolean surgery = (savedVec != ObsSpec.VEC || savedGru != ObsMemory.GRU_HIDDEN || savedLogits != ActionSpace.TOTAL_LOGITS);
 		float[][] oldPtrQ = loaded.get("slot.ptrQ.w");
-		boolean ptrReset = oldPtrQ != null && oldPtrQ[0].length != SwordNet.PTR_IN * SlotEncoder.SLOT_DIM;
+		boolean ptrReset = oldPtrQ != null && (oldPtrQ[0].length != SwordNet.PTR_IN * SlotEncoder.SLOT_DIM || !loaded.containsKey("slot.hold.b"));
 		int newH = ObsMemory.GRU_HIDDEN;
 
 		for (Param p : actor.params.params()) {
-			if (ptrReset && (p.name.startsWith("slot.ptrQ.") || p.name.startsWith("slot.ptrKeep."))) {
-				// Warm-starting from an older pointer width (256 -> 334): cleanly reset pointer head while preserving Shield/MoE/Terrain/GRU/Critic!
+			if (ptrReset && (p.name.startsWith("slot.ptrQ.") || p.name.startsWith("slot.hold."))) {
+				// Warm-starting from an older pointer layout: cleanly reset Target-Item Pointer while preserving Shield/MoE/Terrain/GRU/Critic!
 				p.bornAt = actor.params.adamSteps;
 				continue;
 			}

@@ -288,26 +288,40 @@ final class LeagueTest {
 		MoveSearch.Candidate.JUMP_CRIT_FORWARD.apply(a, 6, false, true);
 		assertEquals(0, a[ActionSpace.ATTACK], "Out-of-reach or uncharged must not swing");
 
-		// Verify SMP AXE_BREAK_SWORD_CRIT waits for seenOppUsing, breaks shield at ANY charge, and swaps back to Sword cleanly!
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 0, false, true, false, 6, 6, 3, 8, true, true, false, true, false, -1);
-		assertEquals(0, a[ActionSpace.HOTBAR_SLOT], "Must wait until actor's delayed observation sees SC_OPP_USING=1");
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 3, false, true, false, 6, 6, 3, 8, true, true, true, true, false, -1);
+		// Verify SMP AXE_BREAK_SWORD_CRIT waits for seenOppUsing, breaks shield at ANY charge, and emits Target-Item Pointer slots!
+		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 0, false, true, false, 6, 6, 3, 8, 2, true, true, false, true, false, false, 0f, -1);
+		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "Must stay on held sword slot 6 -> key 7 until seenOppUsing=true");
+		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 3, false, true, false, 6, 6, 3, 8, 2, true, true, true, true, false, false, 0f, -1);
 		assertEquals(4, a[ActionSpace.HOTBAR_SLOT], "Once seenOppUsing=true, select axe slot 3 -> key 4");
 		assertEquals(0, a[ActionSpace.ATTACK], "Switch tick must not swing simultaneously");
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 4, false, true, false, 3, 6, 3, 8, true, true, true, true, false, -1);
-		assertEquals(0, a[ActionSpace.HOTBAR_SLOT], "Already holding axe should keep slot");
+		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 4, false, true, false, 3, 6, 3, 8, 2, true, true, true, true, false, false, 0f, -1);
+		assertEquals(4, a[ActionSpace.HOTBAR_SLOT], "Target-Item Pointer keeps targeting axe slot 3 -> key 4 while holding axe");
 		assertEquals(1, a[ActionSpace.ATTACK], "Vanilla axe must swing to disable shield even below 0.90 charge!");
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 6, false, true, false, 3, 6, 3, 8, true, false, false, true, false, -1);
+		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 6, false, true, false, 3, 6, 3, 8, 2, true, false, false, true, false, false, 0f, -1);
 		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "After shield breaks, switch to sword slot 6 -> key 7");
 
 		// Verify BACK_AND_EAT_GAP keeps moving AWAY from opponent (W when facing away, S when facing enemy) & draws Sword when done!
-		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 14, false, false, false, 8, 6, 3, 8, true, false, false, false, false, -1);
+		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 14, false, false, false, 8, 6, 3, 8, 2, true, false, false, false, false, false, 0f, -1);
 		assertEquals(1, a[ActionSpace.FORWARD], "Facing away while eating must walk FORWARD (away), never S back into opponent!");
+		assertEquals(9, a[ActionSpace.HOTBAR_SLOT], "Must stay locked on gap slot 8 -> key 9 while eating");
 		assertEquals(1, a[ActionSpace.USE_ITEM], "Must hold USE_ITEM while eating Gap");
-		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 14, false, false, false, 8, 6, 3, 8, true, false, false, true, false, -1);
+		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 14, false, false, false, 8, 6, 3, 8, 2, true, false, false, true, false, false, 0f, -1);
 		assertEquals(2, a[ActionSpace.FORWARD], "Facing enemy while eating must walk BACKWARD (away)");
-		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 46, false, false, false, 8, 6, 3, 8, true, false, false, true, true, -1);
+		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 46, false, false, false, 8, 6, 3, 8, 2, true, false, false, true, true, false, 0f, -1);
 		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "Once Gap eaten (gapDone=true), switch back to sword slot 6 -> key 7");
+		assertEquals(0, a[ActionSpace.USE_ITEM]);
+
+		// Verify SPLASH_HEAL_POT selects heal pot, looks straight down (+18 deg/tick), throws only when pitch >= 68 deg, then draws Sword!
+		MoveSearch.Candidate.SPLASH_HEAL_POT.apply(a, 0, false, false, false, 6, 6, 3, 8, 2, true, false, false, true, false, false, 10f, -1);
+		assertEquals(3, a[ActionSpace.HOTBAR_SLOT], "Select heal pot slot 2 -> key 3");
+		assertEquals(ActionSpace.PITCH_BINS.length - 1, a[ActionSpace.PITCH], "Pitch straight down before splashing");
+		assertEquals(0, a[ActionSpace.USE_ITEM], "Do not throw splash pot into opponent face while pitch is only 10 deg!");
+		MoveSearch.Candidate.SPLASH_HEAL_POT.apply(a, 4, false, false, false, 2, 6, 3, 8, 2, true, false, false, true, false, false, 78f, -1);
+		assertEquals(3, a[ActionSpace.HOTBAR_SLOT]);
+		assertEquals(1, a[ActionSpace.USE_ITEM], "Splash heal pot at feet once looking down >= 68 deg");
+		MoveSearch.Candidate.SPLASH_HEAL_POT.apply(a, 6, false, false, false, 2, 6, 3, 8, 2, true, false, false, true, false, true, 78f, -1);
+		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "After pot thrown (potDone=true), draw sword slot 6 -> key 7");
+		assertEquals(0, a[ActionSpace.PITCH], "Snap pitch back up toward enemy");
 		assertEquals(0, a[ActionSpace.USE_ITEM]);
 
 		// Verify BodyState biological 3-tick (150 ms) opponent shield/item visual reaction delay!
@@ -581,13 +595,13 @@ final class LeagueTest {
 		}
 		assertTrue(maxRel < 0.015, "MoEBlock gradient mismatch: maxRel=" + maxRel);
 
-		// 2. Verify AlphaStar SlotEncoder + PointerHead exact analytical gradients
+		// 2. Verify AlphaStar Target-Item SlotEncoder + PointerHead exact analytical gradients (including holdBias & OOD masking)
 		ParamSet sps = new ParamSet();
 		dev.swordai.core.nn.SlotEncoder se = new dev.swordai.core.nn.SlotEncoder(sps, "slot", 16, rng);
 		for (int i = 0; i < se.ptrQuery.weight.w.length; i++) se.ptrQuery.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
-		for (int i = 0; i < se.ptrKeep.weight.w.length; i++) se.ptrKeep.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
 		float[] slots = new float[ObsSpec.SLOTS_SIZE];
 		putSlot(slots, 1, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(slots, 3, ObsSpec.SF_PEARL, 0.50f, 0f); // Untrained Phase-2 item: MUST be masked!
 		putSlot(slots, 5, ObsSpec.SF_AXE, 0.85f, 0f);
 		putSlot(slots, 9, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
 		float[] top = new float[16], dTop = new float[16], dLogits = new float[ActionSpace.TOTAL_LOGITS];
@@ -603,12 +617,15 @@ final class LeagueTest {
 		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
 		float[] dKit = new float[dev.swordai.core.nn.SlotEncoder.KIT_DIM];
 		for (int i = 0; i < dKit.length; i++) dKit[i] = sc.kitCtx[i] - kitTgt[i];
-		// Verify AlphaStar invalid-action mask: empty slots & selected slot 1 are masked; unselected present slot 5 is active!
-		assertTrue(sc.masked[0] && sc.masked[1] && !sc.masked[5], "Empty & selected slots must be masked; unselected Axe slot 5 unmasked");
+		// Verify Target-Item mask: empty slot 0, untrained Pearl slot 3, and keep action 0 are masked; selected Sword slot 1 & Axe slot 5 are BOTH active!
+		assertTrue(sc.keepMasked && sc.masked[0] && sc.masked[3] && !sc.masked[1] && !sc.masked[5],
+				"Empty & untrained Pearl slots masked; held Sword (1) & Axe (5) both active under Target-Item Pointer");
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, logits[hbOff], 1e-3f);
 		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, logits[hbOff + 1 + 0], 1e-3f);
-		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, logits[hbOff + 1 + 1], 1e-3f);
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, logits[hbOff + 1 + 3], 1e-3f);
 		for (int i = 0; i < 10; i++) {
-			dLogits[hbOff + i] = (i == 0 || !sc.masked[i - 1]) ? (logits[hbOff + i] - ptrTgt[i]) : 0f;
+			boolean active = i == 0 ? !sc.keepMasked : !sc.masked[i - 1];
+			dLogits[hbOff + i] = active ? (logits[hbOff + i] - ptrTgt[i]) : 0f;
 		}
 		se.backward(slots, top, dLogits, dKit, sc, ss, dTop, sgr);
 
@@ -650,47 +667,116 @@ final class LeagueTest {
 		double l = 0;
 		for (int i = 0; i < kitTgt.length; i++) { double d = c.kitCtx[i] - kitTgt[i]; l += 0.5 * d * d; }
 		for (int i = 0; i < 10; i++) {
-			if (i == 0 || !c.masked[i - 1]) { double d = logits[hbOff + i] - ptrTgt[i]; l += 0.5 * d * d; }
+			boolean active = i == 0 ? !c.keepMasked : !c.masked[i - 1];
+			if (active) { double d = logits[hbOff + i] - ptrTgt[i]; l += 0.5 * d * d; }
 		}
 		return l;
 	}
 
 	@Test
-	void pointerHeadIsStrictlyPermutationEquivariantAcrossHotbarSlots() {
+	void pointerHeadIsStrictlyPermutationEquivariantAndImmuneToOodServerItems() {
 		SwordNet net = new SwordNet(777L);
 		Random rng = new Random(777L);
-		// Give non-zero query weights so pointer scores differ strongly between Sword, Axe, Gap, and Empty slots.
+		// Give non-zero query weights so pointer scores differ strongly between Sword, Axe, Gap, Potion, and Empty slots.
 		for (int i = 0; i < net.slotEncoder.ptrQuery.weight.w.length; i++) {
 			net.slotEncoder.ptrQuery.weight.w[i] = (float) rng.nextGaussian() * 0.4f;
 		}
 		Obs a = randomObs(rng), b = new Obs();
 		b.copyFrom(a);
 		Arrays.fill(a.slots, 0f); Arrays.fill(b.slots, 0f);
-		// Layout A: Sword in slot 0, Axe in slot 2, Gap in slot 5
+		// Layout A (clean training arena): Sword in 0 (held), Axe in 2, Gap in 5, Heal Pot in 6, Shield in offhand
 		putSlot(a.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(a.slots, 2, ObsSpec.SF_AXE, 0.85f, 0f);
 		putSlot(a.slots, 5, ObsSpec.SF_GAP, 0.65f, 0f);
+		putSlot(a.slots, 6, ObsSpec.SF_POTION, 1.00f, 0f);
 		putSlot(a.slots, 9, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
-		// Layout B: Exact same items scrambled -> Sword in slot 7, Axe in slot 1, Gap in slot 8
+		// Layout B (real SMP server with scrambled hotbar + untrained Pearls/Webs/Totems/Other + full backpack!):
 		putSlot(b.slots, 7, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(b.slots, 1, ObsSpec.SF_AXE, 0.85f, 0f);
 		putSlot(b.slots, 8, ObsSpec.SF_GAP, 0.65f, 0f);
+		putSlot(b.slots, 3, ObsSpec.SF_POTION, 1.00f, 0f);
+		putSlot(b.slots, 0, ObsSpec.SF_PEARL, 0.50f, 0f);
+		putSlot(b.slots, 2, ObsSpec.SF_WEB, 0.50f, 0f);
+		putSlot(b.slots, 4, ObsSpec.SF_TOTEM, 0.50f, 0f);
+		putSlot(b.slots, 5, ObsSpec.SF_OTHER, 0.50f, 0f);
 		putSlot(b.slots, 9, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
+		for (int bp = 10; bp < 25; bp++) putSlot(b.slots, bp, ObsSpec.SF_ARMOR_XP, 0.85f, 0f);
 
 		SwordNet.Workspace wsA = net.newWorkspace(), wsB = net.newWorkspace();
 		float[] h0 = new float[ObsMemory.GRU_HIDDEN], hist = new float[ObsMemory.HIST], seen = new float[ObsMemory.SEEN];
 		net.forward(wsA, wsA.step, a.peri, a.fovea, a.vec, a.slots, a.terrain, hist, seen, h0, null);
 		net.forward(wsB, wsB.step, b.peri, b.fovea, b.vec, b.slots, b.terrain, hist, seen, h0, null);
 
-		// Kit context must be strictly permutation-invariant
-		assertArrayEquals(wsA.step.kitCtx(), wsB.step.kitCtx(), 1e-5f, "Kit context must be permutation-invariant");
-		// Pointer logits for selected Sword (masked!), Axe (2->1), and Gap (5->8) must swap identically!
+		// Kit context & non-pointer heads MUST be bit-for-bit identical despite scrambled hotbar + OOD Pearls/Webs/Backpack!
+		assertArrayEquals(wsA.step.kitCtx(), wsB.step.kitCtx(), 1e-5f, "Kit context must be permutation-invariant & OOD-immune");
 		int hb = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
-		assertEquals(wsA.step.logits[hb], wsB.step.logits[hb], 1e-5f, "Keep logit must be invariant");
-		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsA.step.logits[hb + 1 + 0], 1e-3f, "Selected sword slot 0 must be masked");
-		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 7], 1e-3f, "Selected sword slot 7 must be masked");
-		assertEquals(wsA.step.logits[hb + 1 + 2], wsB.step.logits[hb + 1 + 1], 1e-5f, "Axe pointer logit must follow axe slot 2->1");
-		assertEquals(wsA.step.logits[hb + 1 + 5], wsB.step.logits[hb + 1 + 8], 1e-5f, "Gap pointer logit must follow gap slot 5->8");
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsA.step.logits[hb], 1e-3f);
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb], 1e-3f);
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 0], 1e-3f, "Untrained Pearl slot 0 must be masked");
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 2], 1e-3f, "Untrained Web slot 2 must be masked");
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 4], 1e-3f, "Untrained Totem slot 4 must be masked");
+		assertEquals(wsA.step.logits[hb + 1 + 0], wsB.step.logits[hb + 1 + 7], 1e-5f, "Selected Sword pointer logit must follow slot 0->7");
+		assertEquals(wsA.step.logits[hb + 1 + 2], wsB.step.logits[hb + 1 + 1], 1e-5f, "Axe pointer logit must follow slot 2->1");
+		assertEquals(wsA.step.logits[hb + 1 + 5], wsB.step.logits[hb + 1 + 8], 1e-5f, "Gap pointer logit must follow slot 5->8");
+		assertEquals(wsA.step.logits[hb + 1 + 6], wsB.step.logits[hb + 1 + 3], 1e-5f, "Heal Pot pointer logit must follow slot 6->3");
+		assertEquals(wsA.step.logits[ActionSpace.OFFSETS[ActionSpace.USE_ITEM] + 1],
+				wsB.step.logits[ActionSpace.OFFSETS[ActionSpace.USE_ITEM] + 1], 1e-5f, "USE_ITEM logit must be 100% OOD-immune");
+	}
+
+	@Test
+	void capsTemporalSmoothnessMatchesFiniteDifferences() {
+		Random rng = new Random(2026L);
+		float[] zPrev = new float[ActionSpace.TOTAL_LOGITS], zCur = new float[ActionSpace.TOTAL_LOGITS];
+		for (int i = 0; i < zPrev.length; i++) {
+			zPrev[i] = (float) rng.nextGaussian() * 0.7f;
+			zCur[i] = (float) rng.nextGaussian() * 0.7f;
+		}
+		float[] pPrev = new float[ActionSpace.TOTAL_LOGITS], pCur = new float[ActionSpace.TOTAL_LOGITS];
+		dev.swordai.core.rl.Policy.allProbs(zPrev, pPrev);
+		dev.swordai.core.rl.Policy.allProbs(zCur, pCur);
+		float[] gPrev = new float[ActionSpace.TOTAL_LOGITS], gCur = new float[ActionSpace.TOTAL_LOGITS];
+		float[] yawBins = new float[ActionSpace.YAW_BINS.length];
+		for (int i = 0; i < yawBins.length; i++) yawBins[i] = ActionSpace.YAW_BINS[i] / 25f;
+
+		LeaguePpo.addCapsProbGrad(ActionSpace.USE_ITEM, pPrev, pCur, 0.08f, gPrev, gCur);
+		LeaguePpo.addCapsProbGrad(ActionSpace.HOTBAR_SLOT, pPrev, pCur, 0.05f, gPrev, gCur);
+		LeaguePpo.addCapsExpectedGrad(ActionSpace.YAW, yawBins, pPrev, pCur, 0.004f, gPrev, gCur);
+
+		float eps = 2e-3f;
+		double maxErr = 0;
+		for (int side = 0; side < 2; side++) {
+			float[] z = side == 0 ? zPrev : zCur;
+			float[] g = side == 0 ? gPrev : gCur;
+			for (int h : new int[]{ActionSpace.USE_ITEM, ActionSpace.HOTBAR_SLOT, ActionSpace.YAW}) {
+				int off = ActionSpace.OFFSETS[h], n = ActionSpace.SIZES[h];
+				for (int i = 0; i < n; i++) {
+					float orig = z[off + i];
+					z[off + i] = orig + eps; double lp = capsLoss(zPrev, zCur, yawBins);
+					z[off + i] = orig - eps; double lm = capsLoss(zPrev, zCur, yawBins);
+					z[off + i] = orig;
+					double num = (lp - lm) / (2 * eps);
+					maxErr = Math.max(maxErr, Math.abs(num - g[off + i]));
+				}
+			}
+		}
+		assertTrue(maxErr < 1e-4, "CAPS temporal smoothness gradient mismatch: maxErr=" + maxErr);
+	}
+
+	private static double capsLoss(float[] zPrev, float[] zCur, float[] yawBins) {
+		float[] pp = new float[ActionSpace.TOTAL_LOGITS], pc = new float[ActionSpace.TOTAL_LOGITS];
+		dev.swordai.core.rl.Policy.allProbs(zPrev, pp);
+		dev.swordai.core.rl.Policy.allProbs(zCur, pc);
+		double l = 0;
+		for (int[] hc : new int[][]{{ActionSpace.USE_ITEM, 80}, {ActionSpace.HOTBAR_SLOT, 50}}) {
+			int off = ActionSpace.OFFSETS[hc[0]], n = ActionSpace.SIZES[hc[0]];
+			double coef = hc[1] / 1000.0;
+			for (int i = 0; i < n; i++) { double d = pc[off + i] - pp[off + i]; l += 0.5 * coef * d * d; }
+		}
+		int yOff = ActionSpace.OFFSETS[ActionSpace.YAW];
+		double mp = 0, mc = 0;
+		for (int i = 0; i < yawBins.length; i++) { mp += pp[yOff + i] * yawBins[i]; mc += pc[yOff + i] * yawBins[i]; }
+		l += 0.5 * 0.004 * (mc - mp) * (mc - mp);
+		return l;
 	}
 
 	@Test

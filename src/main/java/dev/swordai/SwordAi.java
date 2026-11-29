@@ -17,7 +17,7 @@ public class SwordAi implements ModInitializer {
 	public void onInitialize() {
 		ServerTickEvents.END_SERVER_TICK.register(ArenaServer::onServerTick);
 		ServerLivingEntityEvents.AFTER_DAMAGE.register((entity, source, baseDamage, damageTaken, blocked) ->
-				ArenaServer.onDamage(entity, source, damageTaken));
+				ArenaServer.onDamage(entity, source, damageTaken, blocked));
 		ServerLivingEntityEvents.ALLOW_DEATH.register((entity, source, amount) -> ArenaServer.allowDeath(entity));
 		// Both paths put the player's own inventory back before their data is written to disk.
 		ServerPlayConnectionEvents.DISCONNECT.register((handler, server) -> ArenaServer.onPlayerLeft(handler.getPlayer(), server));

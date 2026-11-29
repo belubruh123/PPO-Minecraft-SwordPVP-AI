@@ -20,6 +20,7 @@ public final class StepFacts {
 	public float damageDealt;
 	public int hitsTaken;
 	public int critsTaken;
+	public int shieldBlocks;
 	public float damageTaken;
 	public boolean koDealt;
 	public boolean koTaken;
