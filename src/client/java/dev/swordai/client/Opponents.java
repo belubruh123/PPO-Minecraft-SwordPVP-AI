@@ -5,16 +5,12 @@ import net.minecraft.client.Minecraft;
 import net.minecraft.client.multiplayer.PlayerInfo;
 import net.minecraft.client.player.AbstractClientPlayer;
 import net.minecraft.client.player.LocalPlayer;
-import net.minecraft.tags.ItemTags;
-import net.minecraft.world.entity.player.Inventory;
 import net.minecraft.world.entity.player.Player;
 
 import java.util.UUID;
 
 /** What a fight in someone's world needs to know about the players around, whether or not it is learned from. */
 final class Opponents {
-	private static final int HOTBAR_SLOTS = 9;
-
 	private Opponents() {
 	}
 
@@ -71,19 +67,10 @@ final class Opponents {
 		return info == null ? "?" : info.getLatency() + " ms";
 	}
 
-	/** First person, and the sword in hand if there is one on the hotbar. */
+	/** Keeps the camera in first person (hotbar selection is owned 100% by the neural Target-Item Pointer). */
 	static void keepView(Minecraft mc, LocalPlayer me) {
 		if (mc.options.getCameraType() != CameraType.FIRST_PERSON) {
 			mc.options.setCameraType(CameraType.FIRST_PERSON);
-		}
-		Inventory inv = me.getInventory();
-		for (int slot = 0; slot < HOTBAR_SLOTS; slot++) {
-			if (inv.getItem(slot).is(ItemTags.SWORDS)) {
-				if (inv.getSelectedSlot() != slot) {
-					inv.setSelectedSlot(slot);
-				}
-				return;
-			}
 		}
 	}
 }

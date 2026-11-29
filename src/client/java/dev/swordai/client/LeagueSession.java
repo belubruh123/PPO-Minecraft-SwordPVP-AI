@@ -301,18 +301,19 @@ final class LeagueSession implements AgentSession {
 		if (tNow) { clock.hitTaken(); oppCombo++; ownCombo = 0; critChain = 0; }
 		clock.tick();
 		observer.body().updateExchange(dNow, dCrit, tNow);
-		// Exact ground-truth SMP X-Ray telemetry: shield blocks, gaps eaten, axe shield breaks, splash potions thrown
+		// Exact ground-truth SMP X-Ray telemetry (pure policy only: exclude forced MoveSearch macro rollouts!)
 		int si = checkSideB ? 1 : 0;
-		if (facts.shieldBlocks > 0) {
+		boolean purePolicy = activeSearch == null;
+		if (purePolicy && facts.shieldBlocks > 0) {
 			statShieldBlocks += facts.shieldBlocks; if (mode == Mode.CHECK) chkShieldBlocks[si] += facts.shieldBlocks;
 		}
 		float absNow = me.getAbsorptionAmount();
-		if (absNow > prevAbsorption + 1.0f) {
+		if (purePolicy && absNow > prevAbsorption + 1.0f) {
 			statGapsEaten++; if (mode == Mode.CHECK) chkGapsEaten[si]++;
 		}
 		prevAbsorption = absNow;
 		int potsNow = InventoryObs.countPotions(me);
-		if (epTicks > 0 && prevPotions > potsNow) {
+		if (purePolicy && epTicks > 0 && prevPotions > potsNow) {
 			int used = prevPotions - potsNow;
 			statPotsUsed += used; if (mode == Mode.CHECK) chkPotsUsed[si] += used;
 		}
@@ -320,10 +321,10 @@ final class LeagueSession implements AgentSession {
 		float botCdNow = truth.botShieldCd();
 		if (botCdNow > prevBotShieldCd + 0.5f) {
 			observer.body().noteOpponentShieldBroken();
-			statAxeBreaks++; if (mode == Mode.CHECK) chkAxeBreaks[si]++;
+			if (purePolicy) { statAxeBreaks++; if (mode == Mode.CHECK) chkAxeBreaks[si]++; }
 		}
 		prevBotShieldCd = botCdNow;
-		if (currentKit == EpisodePlan.KitMode.SMP_PHASE1) {
+		if (purePolicy && currentKit == EpisodePlan.KitMode.SMP_PHASE1) {
 			statSmpTicks++; if (mode == Mode.CHECK) chkSmpTicks[si]++;
 			if (me.isBlocking() || (me.isUsingItem() && InventoryObs.isShield(me.getUseItem()))) {
 				statShieldTicks++; if (mode == Mode.CHECK) chkShieldTicks[si]++;
@@ -477,7 +478,8 @@ final class LeagueSession implements AgentSession {
 	private void applyAction(LocalPlayer me, Truth truth, int[] a) {
 		int wantSlot = a[ActionSpace.HOTBAR_SLOT];
 		int si = checkSideB ? 1 : 0;
-		if (wantSlot >= 1 && wantSlot <= ObsSpec.HOTBAR_SLOTS && wantSlot - 1 != me.getInventory().getSelectedSlot()) {
+		boolean purePolicy = activeSearch == null;
+		if (purePolicy && wantSlot >= 1 && wantSlot <= ObsSpec.HOTBAR_SLOTS && wantSlot - 1 != me.getInventory().getSelectedSlot()) {
 			statSlotSw++; if (mode == Mode.CHECK) chkSlotSw[si]++;
 			if (epTicks - lastSwapTick <= 3) {
 				statSwapPanic++; if (mode == Mode.CHECK) chkSwapPanic[si]++;
@@ -490,7 +492,7 @@ final class LeagueSession implements AgentSession {
 		actedThisTick = true;
 		clicked = a[ActionSpace.ATTACK] == 1;
 		usingItem = a[ActionSpace.USE_ITEM] == 1 && !clicked;
-		if (currentKit == EpisodePlan.KitMode.SMP_PHASE1) {
+		if (purePolicy && currentKit == EpisodePlan.KitMode.SMP_PHASE1) {
 			if (usingItem && !prevUseItem) {
 				statUseFlips++; if (mode == Mode.CHECK) chkUseFlips[si]++;
 				useRunLen = 1;
