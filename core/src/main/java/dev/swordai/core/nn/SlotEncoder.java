@@ -37,10 +37,10 @@ public final class SlotEncoder {
 		Arrays.fill(slotIn.bias.w, 0.05f);
 		slotKey = new Dense(ps, name + ".key", SLOT_DIM, SLOT_DIM, rng, 1f);
 		slotAttn = new Dense(ps, name + ".attn", SLOT_DIM, 1, rng, 0.1f);
-		// True AlphaStar Target-Item Pointer: scores ALL trained hotbar items including held slot, with +3.0f stickiness bias on SF_SELECTED.
+		// True AlphaStar Target-Item Pointer: scores ALL trained hotbar items including held slot, with +4.6f stickiness bias (~95% hold across 6 items so tick-0 random swaps don't reset sword cooldown!).
 		ptrQuery = new Dense(ps, name + ".ptrQ", topWidth, SLOT_DIM, rng, 0f);
 		holdBias = ps.add(name + ".hold.b", 1);
-		holdBias.w[0] = 3.0f;
+		holdBias.w[0] = 4.6f;
 	}
 
 	/** Strict Phase-1 trained item filter: masks untrained items (Pearls/Webs/Totems/Armor/Other) from BOTH pointer & kitCtx to eliminate real-server OOD drift. */
