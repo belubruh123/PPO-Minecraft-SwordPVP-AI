@@ -18,7 +18,8 @@ import java.util.Random;
 public final class SlotEncoder {
 	public static final int SLOT_DIM = 32;
 	public static final int KIT_DIM = 2 * SLOT_DIM;
-	/** AlphaStar invalid-action mask logit for empty or already-held hotbar slots (finite even after /PLAY_TEMP). */
+	public static final int TAC_DIM = 16;
+	/** AlphaStar invalid-action mask logit for empty or untrained hotbar slots (finite even after /PLAY_TEMP). */
 	public static final float MASK_LOGIT = -1e6f;
 	private static final float INV_SQRT_D = (float) (1.0 / Math.sqrt(SLOT_DIM));
 	private static final int HOTBAR_OFF = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
@@ -27,6 +28,9 @@ public final class SlotEncoder {
 	public final Dense slotKey;
 	public final Dense slotAttn;
 	public final Dense ptrQuery;
+	/** Dedicated 2-layer Tactical Query MLP reading 16 clean combat/item scalars directly so opp-shield/low-HP cues never drown in 320 trunk activations. */
+	public final Dense ptrTac1;
+	public final Dense ptrTac2;
 	/** Learnable hold-current-item hysteresis bias added to the currently selected hotbar slot (prevents hotbar panic loops). */
 	public final Param holdBias;
 
@@ -37,10 +41,12 @@ public final class SlotEncoder {
 		Arrays.fill(slotIn.bias.w, 0.05f);
 		slotKey = new Dense(ps, name + ".key", SLOT_DIM, SLOT_DIM, rng, 1f);
 		slotAttn = new Dense(ps, name + ".attn", SLOT_DIM, 1, rng, 0.1f);
-		// True AlphaStar Target-Item Pointer: scores ALL trained hotbar items including held slot, with +4.6f stickiness bias (~95% hold across 6 items so tick-0 random swaps don't reset sword cooldown!).
+		// True AlphaStar Target-Item Pointer: scores ALL trained hotbar items including held slot, with +3.8f stickiness bias (~90% hold across 6 items, easily switchable by tactical MLP).
 		ptrQuery = new Dense(ps, name + ".ptrQ", topWidth, SLOT_DIM, rng, 0f);
+		ptrTac1 = new Dense(ps, name + ".ptrTac1", TAC_DIM, SLOT_DIM, rng, relu);
+		ptrTac2 = new Dense(ps, name + ".ptrTac2", SLOT_DIM, SLOT_DIM, rng, 0f);
 		holdBias = ps.add(name + ".hold.b", 1);
-		holdBias.w[0] = 4.6f;
+		holdBias.w[0] = 3.8f;
 	}
 
 	/** Strict Phase-1 trained item filter: masks untrained items (Pearls/Webs/Totems/Armor/Other) from BOTH pointer & kitCtx to eliminate real-server OOD drift. */
@@ -65,6 +71,8 @@ public final class SlotEncoder {
 		final float[] attnWeight = new float[ObsSpec.TOTAL_SLOTS];
 		final int[] maxIdx = new int[SLOT_DIM];
 		public final float[] kitCtx = new float[KIT_DIM];
+		final float[] tacH = new float[SLOT_DIM];
+		final float[] tacQ = new float[SLOT_DIM];
 		final float[] query = new float[SLOT_DIM];
 		int presentCount;
 
@@ -81,6 +89,7 @@ public final class SlotEncoder {
 		final float[] dEmbTmp = new float[SLOT_DIM];
 		final float[] dKey = new float[SLOT_DIM];
 		final float[] dQ = new float[SLOT_DIM];
+		final float[] dTacH = new float[SLOT_DIM];
 		final float[] dTopTmp;
 		final float[] dAttnW = new float[ObsSpec.TOTAL_SLOTS];
 		final float[] dAttnL = new float[1];
@@ -164,11 +173,19 @@ public final class SlotEncoder {
 
 	/**
 	 * Writes permutation-equivariant Target-Item Pointer logits for {@code HOTBAR_SLOT}:
-	 * scores every trained hotbar item 1..9 (including currently held slot with {@link #holdBias} stickiness);
-	 * action 0 (keep) is only unmasked when no trained hotbar item is present.
+	 * combines rich {@code top+kitCtx} query with the dedicated 2-layer Tactical Query MLP ({@code tac}),
+	 * scoring every trained hotbar item 1..9 (including held slot with {@link #holdBias} stickiness).
 	 */
-	public void writePointerLogits(float[] top, float[] logitsOut, Cache c) {
+	public void writePointerLogits(float[] top, float[] tac, float[] logitsOut, Cache c) {
 		ptrQuery.forward(top, 0, c.query, 0);
+		if (tac != null) {
+			ptrTac1.forward(tac, 0, c.tacH, 0);
+			for (int j = 0; j < SLOT_DIM; j++) if (c.tacH[j] < 0f) c.tacH[j] = 0f;
+			ptrTac2.forward(c.tacH, 0, c.tacQ, 0);
+			for (int j = 0; j < SLOT_DIM; j++) c.query[j] += c.tacQ[j];
+		} else {
+			Arrays.fill(c.tacH, 0f);
+		}
 		logitsOut[HOTBAR_OFF] = c.keepMasked ? MASK_LOGIT : 0f;
 		float hb = holdBias.w[0];
 		for (int sl = 0; sl < ObsSpec.HOTBAR_SLOTS; sl++) {
@@ -185,9 +202,9 @@ public final class SlotEncoder {
 
 	/**
 	 * Step 1 of backward (BEFORE MoE backward): backpropagates {@code dLogits[HOTBAR_OFF..HOTBAR_OFF+10)}
-	 * through {@code holdBias} and {@code ptrQuery}, ACCUMULATING into {@code dTop[0..topWidth)} and {@code grads}.
+	 * through {@code holdBias}, {@code ptrQuery}, and {@code ptrTac1/ptrTac2}, ACCUMULATING into {@code dTop} and {@code grads}.
 	 */
-	public void backwardPointerTop(float[] top, float[] dLogits, Cache c, Scratch s, float[] dTop, float[][] grads) {
+	public void backwardPointerTop(float[] top, float[] tac, float[] dLogits, Cache c, Scratch s, float[] dTop, float[][] grads) {
 		Arrays.fill(s.dQ, 0f);
 		float dHold = 0f;
 		for (int sl = 0; sl < ObsSpec.HOTBAR_SLOTS; sl++) {
@@ -201,6 +218,11 @@ public final class SlotEncoder {
 		grads[holdBias.id][0] += dHold;
 		ptrQuery.backward(top, 0, s.dQ, 0, s.dTopTmp, 0, grads);
 		for (int i = 0; i < dTop.length; i++) dTop[i] += s.dTopTmp[i];
+		if (tac != null) {
+			ptrTac2.backward(c.tacH, 0, s.dQ, 0, s.dTacH, 0, grads);
+			for (int j = 0; j < SLOT_DIM; j++) if (c.tacH[j] <= 0f) s.dTacH[j] = 0f;
+			ptrTac1.backward(tac, 0, s.dTacH, 0, null, 0, grads);
+		}
 	}
 
 	/**
@@ -248,9 +270,9 @@ public final class SlotEncoder {
 	}
 
 	/** Convenience combined backward for standalone unit tests. */
-	public void backward(float[] slots, float[] top, float[] dLogits, float[] dKitCtx,
+	public void backward(float[] slots, float[] top, float[] tac, float[] dLogits, float[] dKitCtx,
 			Cache c, Scratch s, float[] dTop, float[][] grads) {
-		backwardPointerTop(top, dLogits, c, s, dTop, grads);
+		backwardPointerTop(top, tac, dLogits, c, s, dTop, grads);
 		backwardSlots(slots, dLogits, dKitCtx, c, s, grads);
 	}
 }

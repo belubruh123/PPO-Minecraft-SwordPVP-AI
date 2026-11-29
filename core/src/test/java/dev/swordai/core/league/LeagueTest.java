@@ -595,25 +595,27 @@ final class LeagueTest {
 		}
 		assertTrue(maxRel < 0.015, "MoEBlock gradient mismatch: maxRel=" + maxRel);
 
-		// 2. Verify AlphaStar Target-Item SlotEncoder + PointerHead exact analytical gradients (including holdBias & OOD masking)
+		// 2. Verify AlphaStar Target-Item SlotEncoder + Tactical Query MLP exact analytical gradients (including holdBias, ptrTac1/ptrTac2 & OOD masking)
 		ParamSet sps = new ParamSet();
 		dev.swordai.core.nn.SlotEncoder se = new dev.swordai.core.nn.SlotEncoder(sps, "slot", 16, rng);
 		for (int i = 0; i < se.ptrQuery.weight.w.length; i++) se.ptrQuery.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
+		for (int i = 0; i < se.ptrTac2.weight.w.length; i++) se.ptrTac2.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
 		float[] slots = new float[ObsSpec.SLOTS_SIZE];
 		putSlot(slots, 1, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(slots, 3, ObsSpec.SF_PEARL, 0.50f, 0f); // Untrained Phase-2 item: MUST be masked!
 		putSlot(slots, 5, ObsSpec.SF_AXE, 0.85f, 0f);
 		putSlot(slots, 9, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
-		float[] top = new float[16], dTop = new float[16], dLogits = new float[ActionSpace.TOTAL_LOGITS];
+		float[] top = new float[16], tac = new float[dev.swordai.core.nn.SlotEncoder.TAC_DIM], dTop = new float[16], dLogits = new float[ActionSpace.TOTAL_LOGITS];
 		float[] logits = new float[ActionSpace.TOTAL_LOGITS], kitTgt = new float[dev.swordai.core.nn.SlotEncoder.KIT_DIM], ptrTgt = new float[10];
 		for (int i = 0; i < top.length; i++) top[i] = (float) rng.nextGaussian() * 0.5f;
+		for (int i = 0; i < tac.length; i++) tac[i] = (float) rng.nextGaussian() * 0.5f;
 		for (int i = 0; i < kitTgt.length; i++) kitTgt[i] = (float) rng.nextGaussian() * 0.3f;
 		for (int i = 0; i < ptrTgt.length; i++) ptrTgt[i] = (float) rng.nextGaussian() * 0.3f;
 		dev.swordai.core.nn.SlotEncoder.Cache sc = se.newCache();
 		dev.swordai.core.nn.SlotEncoder.Scratch ss = se.newScratch();
 		float[][] sgr = sps.newGrads();
 		se.encodeSlots(slots, sc, ss);
-		se.writePointerLogits(top, logits, sc);
+		se.writePointerLogits(top, tac, logits, sc);
 		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
 		float[] dKit = new float[dev.swordai.core.nn.SlotEncoder.KIT_DIM];
 		for (int i = 0; i < dKit.length; i++) dKit[i] = sc.kitCtx[i] - kitTgt[i];
@@ -627,7 +629,7 @@ final class LeagueTest {
 			boolean active = i == 0 ? !sc.keepMasked : !sc.masked[i - 1];
 			dLogits[hbOff + i] = active ? (logits[hbOff + i] - ptrTgt[i]) : 0f;
 		}
-		se.backward(slots, top, dLogits, dKit, sc, ss, dTop, sgr);
+		se.backward(slots, top, tac, dLogits, dKit, sc, ss, dTop, sgr);
 
 		double maxRelSlot = 0, wNum = 0, wAna = 0;
 		String wName = "";
@@ -635,8 +637,8 @@ final class LeagueTest {
 		for (Param p : sps.params()) {
 			for (int idx = 0; idx < p.w.length; idx += Math.max(1, p.w.length / 5)) {
 				float orig = p.w[idx];
-				p.w[idx] = orig + eps; double lp = slotLoss(se, slots, top, kitTgt, ptrTgt);
-				p.w[idx] = orig - eps; double lm = slotLoss(se, slots, top, kitTgt, ptrTgt);
+				p.w[idx] = orig + eps; double lp = slotLoss(se, slots, top, tac, kitTgt, ptrTgt);
+				p.w[idx] = orig - eps; double lm = slotLoss(se, slots, top, tac, kitTgt, ptrTgt);
 				p.w[idx] = orig;
 				double num = (lp - lm) / (2 * eps), ana = sgr[p.id][idx];
 				double rel = Math.abs(num - ana) / Math.max(1e-2, Math.abs(num) + Math.abs(ana));
@@ -657,12 +659,12 @@ final class LeagueTest {
 		return l;
 	}
 
-	private static double slotLoss(dev.swordai.core.nn.SlotEncoder se, float[] slots, float[] top, float[] kitTgt, float[] ptrTgt) {
+	private static double slotLoss(dev.swordai.core.nn.SlotEncoder se, float[] slots, float[] top, float[] tac, float[] kitTgt, float[] ptrTgt) {
 		dev.swordai.core.nn.SlotEncoder.Cache c = se.newCache();
 		dev.swordai.core.nn.SlotEncoder.Scratch s = se.newScratch();
 		float[] logits = new float[ActionSpace.TOTAL_LOGITS];
 		se.encodeSlots(slots, c, s);
-		se.writePointerLogits(top, logits, c);
+		se.writePointerLogits(top, tac, logits, c);
 		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
 		double l = 0;
 		for (int i = 0; i < kitTgt.length; i++) { double d = c.kitCtx[i] - kitTgt[i]; l += 0.5 * d * d; }
@@ -797,8 +799,14 @@ final class LeagueTest {
 				new float[ObsMemory.HIST], new float[ObsMemory.SEEN], new float[ObsMemory.GRU_HIDDEN], null);
 		float[] p = new float[ActionSpace.TOTAL_LOGITS];
 		dev.swordai.core.rl.Policy.allProbs(ws.step.logits, p);
-		assertTrue(p[ActionSpace.OFFSETS[ActionSpace.USE_ITEM]] > 0.75f, "Tick-0 USE_ITEM=0 should dominate");
+		assertTrue(p[ActionSpace.OFFSETS[ActionSpace.USE_ITEM]] > 0.75f, "Tick-0 USE_ITEM=0 should dominate when SC_OWN_USING=0");
 		assertTrue(p[ActionSpace.OFFSETS[ActionSpace.OFFHAND_SWAP]] > 0.85f, "Tick-0 OFFHAND_SWAP=0 should dominate");
+		// Verify Schmitt-trigger useHoldBias sustains USE_ITEM=1 cleanly once SC_OWN_USING=1 (solves 1.8t Bernoulli shield flicking!)
+		probe.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING] = 1f;
+		learner.actor.forward(ws, ws.step, probe.peri, probe.fovea, probe.vec, probe.slots, probe.terrain,
+				new float[ObsMemory.HIST], new float[ObsMemory.SEEN], new float[ObsMemory.GRU_HIDDEN], null);
+		dev.swordai.core.rl.Policy.allProbs(ws.step.logits, p);
+		assertTrue(p[ActionSpace.OFFSETS[ActionSpace.USE_ITEM] + 1] > 0.75f, "Schmitt-trigger useHoldBias must sustain USE_ITEM=1 when SC_OWN_USING=1: " + p[ActionSpace.OFFSETS[ActionSpace.USE_ITEM] + 1]);
 
 		// Run 1 PPO update anchored to surgeried sword-master priorNet and confirm MoE + Pointer + Terrain start learning!
 		SwordNet prior = LeagueLearner.loadActorOnly(swordMaster);

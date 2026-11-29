@@ -149,20 +149,15 @@ public final class LeaguePpo {
 
 						if (cachedPrior != null) {
 							int pm = hm & priorMaskLimit;
-							// Anchor Pure Sword rounds 3x stronger to frozen sword-master priorNet so SMP training never erodes Pure Sword mastery.
+							// Anchor Pure Sword rounds 4x stronger to frozen 52-0 sword-master priorNet so SMP training never erodes Pure Sword mastery.
 							float stepPriorW = (r.priv[t][ObsSpec.PV_KIT_HAS_SHIELD] < 0.5f && priorWeight < 0.10f)
-									? priorWeight * 3.0f : priorWeight;
+									? priorWeight * 4.0f : priorWeight;
 							sumPrior += Policy.kl(pm, cachedPrior[t], pCur);
 							Policy.addKlGradient(pm, cachedPrior[t], pCur, stepPriorW, chunkLogitsGrad[k]);
 						}
+						// CAPS continuous expected-angle camera smoothness ONLY (discrete USE_ITEM/HOTBAR use learnable Schmitt-trigger hysteresis instead of binary probability smoothing!).
 						if (k > 0 && !r.done[t - 1]) {
 							int bothMask = hm & r.headMask[t - 1];
-							if (ActionSpace.unlocked(bothMask, ActionSpace.USE_ITEM)) {
-								addCapsProbGrad(ActionSpace.USE_ITEM, chunkProbs[k - 1], pCur, CAPS_USE_COEF, chunkLogitsGrad[k - 1], chunkLogitsGrad[k]);
-							}
-							if (ActionSpace.unlocked(bothMask, ActionSpace.HOTBAR_SLOT) && caches[k - 1].slotCache.sameHotbarMask(sc.slotCache)) {
-								addCapsProbGrad(ActionSpace.HOTBAR_SLOT, chunkProbs[k - 1], pCur, CAPS_HOTBAR_COEF, chunkLogitsGrad[k - 1], chunkLogitsGrad[k]);
-							}
 							if (ActionSpace.unlocked(bothMask, ActionSpace.YAW)) {
 								addCapsExpectedGrad(ActionSpace.YAW, YAW_NORM, chunkProbs[k - 1], pCur, CAPS_CAM_COEF, chunkLogitsGrad[k - 1], chunkLogitsGrad[k]);
 							}

@@ -25,9 +25,8 @@ public final class SwordNet {
 	private static final int HOTBAR_AT = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
 	private static final int HOTBAR_SZ = ActionSpace.SIZES[ActionSpace.HOTBAR_SLOT];
 	private static final int MOE_ROUTER_IN = TOP + SlotEncoder.KIT_DIM;
-	/** Direct pointer query context: [top(256), kitCtx(64), SC_HEALTH(1), SMP scalars(13)] = 334 floats so HOTBAR_SLOT sees held/opp items in 1 hop. */
-	public static final int PTR_SMP_SCALARS = 14;
-	public static final int PTR_IN = TOP + SlotEncoder.KIT_DIM + PTR_SMP_SCALARS;
+	/** Main pointer query context [top(256), kitCtx(64)] = 320 floats (16 tactical scalars enter via dedicated 2-layer SlotEncoder.ptrTac MLP). */
+	public static final int PTR_IN = TOP + SlotEncoder.KIT_DIM;
 	/** AlphaStar autoregressive sampling order: movement -> item switches -> USE_ITEM -> ATTACK (prevents switch+swing collisions). */
 	private static final int[] SAMPLE_ORDER = {
 			ActionSpace.YAW, ActionSpace.PITCH, ActionSpace.FORWARD, ActionSpace.STRAFE, ActionSpace.SPRINT, ActionSpace.JUMP,
@@ -47,6 +46,8 @@ public final class SwordNet {
 	private final Dense kitNew, kitHeads;
 	private final Dense terrIn, terrNew, terrHeads;
 	public final MoEBlock moe;
+	/** Learnable Schmitt-trigger hysteresis bias added to USE_ITEM=1 while SC_OWN_USING=1 (prevents 1.8t Bernoulli shield flicking & unlocks 5t shield / 32t gap holds without rules). */
+	public final Param useHoldBias;
 	public boolean gruEnabled = true;
 
 	public SwordNet(long seed) {
@@ -84,6 +85,8 @@ public final class SwordNet {
 		terrNew = new Dense(params, "terr.new", TERRAIN_DIM, NEW, rng, 0f);
 		terrHeads = new Dense(params, "terr.heads", TERRAIN_DIM, ActionSpace.TOTAL_LOGITS, rng, 0f);
 		moe = new MoEBlock(params, "moe", TOP, BLOCK_HIDDEN, MOE_ROUTER_IN, rng);
+		useHoldBias = params.add("use.hold.b", 1);
+		useHoldBias.w[0] = 4.2f;
 		initNeutralSmpBiases();
 	}
 
@@ -102,7 +105,8 @@ public final class SwordNet {
 		final float[] f1 = new float[foveaConv1.outSize()], f2 = new float[foveaConv2.outSize()];
 		final float[] cat = new float[CAT], wide = new float[64], oldT = new float[OLD], newT = new float[NEW];
 		final float[] terrH = new float[TERRAIN_DIM];
-		final float[] topPre = new float[TOP], moeRouterIn = new float[MOE_ROUTER_IN], top = new float[TOP], ptrIn = new float[PTR_IN];
+		final float[] topPre = new float[TOP], moeRouterIn = new float[MOE_ROUTER_IN], top = new float[TOP], ptrIn = new float[PTR_IN], tacIn = new float[SlotEncoder.TAC_DIM];
+		boolean ownUsing;
 		final float[] hOut = new float[ObsMemory.GRU_HIDDEN];
 		final Gru.StepCache gruCache = gru.newStepCache();
 		final SlotEncoder.Cache slotCache = slotEncoder.newCache();
@@ -209,13 +213,30 @@ public final class SwordNet {
 		for (int i = 0; i < ActionSpace.TOTAL_LOGITS; i++) {
 			sc.base[i] += ws.histLogits[i] + ws.seenLogits[i] + ws.gruLogits[i] + ws.kitLogits[i] + ws.terrLogits[i];
 		}
-		// AlphaStar Pointer Head EXCLUSIVELY owns HOTBAR_SLOT logits -> strictly permutation-equivariant to hotbar order!
-		// Reads [top, kitCtx, SC_HEALTH, SC_OWN_USING..SC_CURSOR_Y] directly so held-item & opp-shield cues reach pointer in 1 hop.
+		// Schmitt-trigger hysteresis on sustained item use (Shield 5t warmup / Golden Apple 32t eat; zero effect on Pure Sword or instant Splash Potions).
+		sc.ownUsing = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING] >= 0.5f;
+		if (sc.ownUsing) sc.base[USE_AT + 1] += useHoldBias.w[0];
+		// AlphaStar Target-Item Pointer Head EXCLUSIVELY owns HOTBAR_SLOT logits -> strictly permutation-equivariant to hotbar order!
 		System.arraycopy(sc.top, 0, sc.ptrIn, 0, TOP);
 		System.arraycopy(sc.slotCache.kitCtx, 0, sc.ptrIn, TOP, SlotEncoder.KIT_DIM);
-		sc.ptrIn[TOP + SlotEncoder.KIT_DIM] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH];
-		System.arraycopy(vec, ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING, sc.ptrIn, TOP + SlotEncoder.KIT_DIM + 1, 13);
-		slotEncoder.writePointerLogits(sc.ptrIn, sc.base, sc.slotCache);
+		float hp = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH];
+		sc.tacIn[0] = hp;
+		sc.tacIn[1] = Math.max(0f, 0.65f - hp) * 2f;
+		sc.tacIn[2] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_ATTACK_CHARGE];
+		sc.tacIn[3] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING];
+		sc.tacIn[4] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USE_TICKS];
+		sc.tacIn[5] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_SHIELD_CD];
+		sc.tacIn[6] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD];
+		sc.tacIn[7] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_AXE];
+		sc.tacIn[8] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_HELD_SWORD];
+		sc.tacIn[9] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_HELD_AXE];
+		sc.tacIn[10] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING];
+		sc.tacIn[11] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USE_TICKS];
+		sc.tacIn[12] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_SHIELD_DISABLED];
+		sc.tacIn[13] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_FALLING];
+		sc.tacIn[14] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_ON_TARGET];
+		sc.tacIn[15] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_PITCH];
+		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.base, sc.slotCache);
 		System.arraycopy(sc.base, 0, sc.logits, 0, ActionSpace.TOTAL_LOGITS);
 	}
 
@@ -330,6 +351,7 @@ public final class SwordNet {
 		arJump.backward(sc.arJumpIn, 0, ws.dLogits, JUMP_AT, null, 0, ws.grads);
 		arUse.backward(sc.arUseIn, 0, ws.dLogits, USE_AT, null, 0, ws.grads);
 		arAttack.backward(sc.arAttackIn, 0, ws.dLogits, ATTACK_AT, null, 0, ws.grads);
+		if (sc.ownUsing) ws.grads[useHoldBias.id][0] += ws.dLogits[USE_AT + 1];
 
 		// Non-pointer heads ignore HOTBAR_SLOT (owned exclusively by SlotEncoder's Pointer Head).
 		System.arraycopy(ws.dLogits, 0, ws.dBaseLogits, 0, ActionSpace.TOTAL_LOGITS);
@@ -412,7 +434,7 @@ public final class SwordNet {
 
 	private void backwardPointerTop(Workspace ws, StepCache sc) {
 		Arrays.fill(ws.dPtrIn, 0f);
-		slotEncoder.backwardPointerTop(sc.ptrIn, ws.dLogits, sc.slotCache, ws.slotScratch, ws.dPtrIn, ws.grads);
+		slotEncoder.backwardPointerTop(sc.ptrIn, sc.tacIn, ws.dLogits, sc.slotCache, ws.slotScratch, ws.dPtrIn, ws.grads);
 		for (int i = 0; i < TOP; i++) ws.dTop[i] += ws.dPtrIn[i];
 		for (int i = 0; i < SlotEncoder.KIT_DIM; i++) ws.dKitCtx[i] += ws.dPtrIn[TOP + i];
 	}
@@ -440,7 +462,7 @@ public final class SwordNet {
 		for (Param p : params.params()) {
 			if (p.name.startsWith("slot.") || p.name.startsWith("kit.")
 					|| p.name.startsWith("terr.") || p.name.startsWith("moe.")
-					|| p.name.startsWith("ar.use.")) {
+					|| p.name.startsWith("ar.use.") || p.name.startsWith("use.")) {
 				p.bornAt = adamStep;
 			}
 		}

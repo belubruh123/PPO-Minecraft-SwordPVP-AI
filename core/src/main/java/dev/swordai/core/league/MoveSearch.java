@@ -307,7 +307,7 @@ public final class MoveSearch {
 		public byte[] candidateAction(int i) { return kfAct[i][0]; }
 	}
 
-	private static final int PER_KIND = 48, TARGET_CAP = 2048, BATCH = 32;
+	private static final int PER_KIND = 48, BUCKETS = Kind.values().length + 1, PER_BUCKET = 256, TARGET_CAP = BUCKETS * PER_BUCKET, BATCH = 32;
 	private final Moment[][] moments = new Moment[Kind.values().length][PER_KIND];
 	private final int[] mSize = new int[Kind.values().length], mNext = new int[Kind.values().length];
 	private final byte[][] tPeri = new byte[TARGET_CAP][ObsSpec.PERI_SIZE], tFovea = new byte[TARGET_CAP][ObsSpec.FOVEA_SIZE];
@@ -321,7 +321,7 @@ public final class MoveSearch {
 	private final float[][] bVec = new float[BATCH][], bSlots = new float[BATCH][], bTerrain = new float[BATCH][];
 	private final float[][] bHist = new float[BATCH][], bSeen = new float[BATCH][], bHPrev = new float[BATCH][];
 	private final int[] bMask = new int[BATCH];
-	private int tSize, tNext;
+	private final int[] bucketSize = new int[BUCKETS], bucketNext = new int[BUCKETS], activeBuckets = new int[BUCKETS];
 	private long searchesDone, targetsFound, potWins;
 	private final long[] kindWins = new long[Kind.values().length];
 
@@ -338,7 +338,7 @@ public final class MoveSearch {
 	}
 
 	public int totalMoments() { int s = 0; for (int c : mSize) s += c; return s; }
-	public int targetCount() { return tSize; }
+	public int targetCount() { int s = 0; for (int c : bucketSize) s += c; return s; }
 	public long searchesDone() { return searchesDone; }
 	public long targetsFound() { return targetsFound; }
 	public String smpWinsSummary() {
@@ -367,8 +367,10 @@ public final class MoveSearch {
 		searchesDone++;
 		int win = job.winningCandidate();
 		if (win < 0 || job.kfCount[win] <= 0) return false;
+		boolean isPotWin = job.cands[win] == Candidate.SPLASH_HEAL_POT;
+		int bucket = isPotWin ? Kind.values().length : job.moment.kind.ordinal();
 		for (int k = 0; k < job.kfCount[win]; k++) {
-			int i = tNext;
+			int i = bucket * PER_BUCKET + bucketNext[bucket];
 			System.arraycopy(job.kfPeri[win][k], 0, tPeri[i], 0, ObsSpec.PERI_SIZE);
 			System.arraycopy(job.kfFovea[win][k], 0, tFovea[i], 0, ObsSpec.FOVEA_SIZE);
 			System.arraycopy(job.kfVec[win][k], 0, tVec[i], 0, ObsSpec.VEC);
@@ -379,20 +381,27 @@ public final class MoveSearch {
 			System.arraycopy(job.kfHPrev[win][k], 0, tHPrev[i], 0, ObsMemory.GRU_HIDDEN);
 			System.arraycopy(job.kfAct[win][k], 0, tAction[i], 0, ActionSpace.HEADS);
 			tHeadMask[i] = job.kfMask[win][k];
-			tNext = (tNext + 1) % TARGET_CAP; tSize = Math.min(tSize + 1, TARGET_CAP);
+			bucketNext[bucket] = (bucketNext[bucket] + 1) % PER_BUCKET;
+			bucketSize[bucket] = Math.min(bucketSize[bucket] + 1, PER_BUCKET);
 		}
 		targetsFound++;
 		kindWins[job.moment.kind.ordinal()]++;
-		if (job.cands[win] == Candidate.SPLASH_HEAL_POT) potWins++;
+		if (isPotWin) potWins++;
 		return true;
 	}
 
+	/** Samples uniformly across all non-empty moment buckets so Axe-break, Gap-eat, and Splash-Heal are never drowned out by Pure Sword keyframes. */
 	public float trainActor(SwordNet actor, LeaguePpo ppo, int steps, float lr, Random rng) {
-		if (tSize < 8) return 0f;
-		int n = Math.min(BATCH, tSize); float ceSum = 0f;
+		int total = targetCount();
+		if (total < 8) return 0f;
+		int nActive = 0;
+		for (int b = 0; b < BUCKETS; b++) if (bucketSize[b] > 0) activeBuckets[nActive++] = b;
+		if (nActive == 0) return 0f;
+		int n = Math.min(BATCH, total); float ceSum = 0f;
 		for (int s = 0; s < steps; s++) {
 			for (int i = 0; i < n; i++) {
-				int idx = rng.nextInt(tSize);
+				int b = activeBuckets[rng.nextInt(nActive)];
+				int idx = b * PER_BUCKET + rng.nextInt(bucketSize[b]);
 				bPeri[i] = tPeri[idx]; bFovea[i] = tFovea[idx]; bVec[i] = tVec[idx];
 				bSlots[i] = tSlots[idx]; bTerrain[i] = tTerrain[idx];
 				bHist[i] = tHist[idx]; bSeen[i] = tSeen[idx]; bHPrev[i] = tHPrev[idx]; bAct[i] = tAction[idx];

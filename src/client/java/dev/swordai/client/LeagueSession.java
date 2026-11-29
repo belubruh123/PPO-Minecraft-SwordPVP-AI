@@ -592,8 +592,8 @@ final class LeagueSession implements AgentSession {
 			}
 		}
 		if (stage >= 5 && moveSearch.targetCount() >= 8) {
-			int searchSteps = stage >= 6 ? 3 : 1;
-			float searchLr = stage >= 6 ? Math.max(8e-5f, learner.ppo.lr * 0.75f) : learner.ppo.lr * 0.25f;
+			int searchSteps = stage >= 6 ? 5 : 1;
+			float searchLr = stage >= 6 ? Math.max(1.2e-4f, learner.ppo.lr * 1.5f) : learner.ppo.lr * 0.25f;
 			searchCe = moveSearch.trainActor(learner.actor, learner.ppo, searchSteps, searchLr, rng);
 		}
 		int snapEvery = stage >= 5 ? STAGE5_SNAP_EVERY : SNAP_EVERY;
