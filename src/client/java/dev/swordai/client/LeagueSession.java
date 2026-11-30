@@ -400,11 +400,11 @@ final class LeagueSession implements AgentSession {
 					}
 				}
 			}
-			int searchEvery = stage >= 6 ? 15 : SEARCH_EVERY;
+			int searchEvery = stage >= 6 ? 12 : SEARCH_EVERY;
 			if (stage >= 5 && ++epDone % searchEvery == 0 && moveSearch.totalMoments() >= 4) {
 				int sLag = rng.nextFloat() < 0.80f ? (1 + rng.nextInt(2)) : 0;
 				SwordNet sOpp = rng.nextBoolean() ? league.randomSnapshot(rng) : null;
-				activeSearch = moveSearch.startSearch(rng, sLag, sOpp != null ? sOpp : selfNet);
+				activeSearch = moveSearch.startSearch(rng, sLag, sOpp != null ? sOpp : selfNet, stage >= 6);
 			}
 			requestNextEpisode(truth); return;
 		}
@@ -592,9 +592,12 @@ final class LeagueSession implements AgentSession {
 			}
 		}
 		if (stage >= 5 && moveSearch.targetCount() >= 8) {
-			int searchSteps = stage >= 6 ? 5 : 1;
-			float searchLr = stage >= 6 ? Math.max(1.2e-4f, learner.ppo.lr * 1.5f) : learner.ppo.lr * 0.25f;
-			searchCe = moveSearch.trainActor(learner.actor, learner.ppo, searchSteps, searchLr, rng);
+			// In Stage 6 only take 2 gentle SMP-head supervised steps when a fresh search win arrived -> zero 250-epoch trunk memorization or Pure Sword drift!
+			if (stage < 6 || moveSearch.consumeFreshWins()) {
+				int searchSteps = stage >= 6 ? 2 : 1;
+				float searchLr = stage >= 6 ? Math.min(6e-5f, Math.max(3e-5f, learner.ppo.lr)) : learner.ppo.lr * 0.25f;
+				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, searchSteps, searchLr, rng);
+			}
 		}
 		int snapEvery = stage >= 5 ? STAGE5_SNAP_EVERY : SNAP_EVERY;
 		if (learner.updates % snapEvery == 0) addAndPersistSnapshot("u" + learner.updates, learner.actor);

@@ -595,11 +595,13 @@ final class LeagueTest {
 		}
 		assertTrue(maxRel < 0.015, "MoEBlock gradient mismatch: maxRel=" + maxRel);
 
-		// 2. Verify AlphaStar Target-Item SlotEncoder + Tactical Query MLP exact analytical gradients (including holdBias, ptrTac1/ptrTac2 & OOD masking)
+		// 2. Verify AlphaStar Bounded Dual-Tanh SlotEncoder + Tactical Query MLP exact analytical gradients (including holdBias, ptrTac1/ptrTac2 & OOD masking)
 		ParamSet sps = new ParamSet();
 		dev.swordai.core.nn.SlotEncoder se = new dev.swordai.core.nn.SlotEncoder(sps, "slot", 16, rng);
 		for (int i = 0; i < se.ptrQuery.weight.w.length; i++) se.ptrQuery.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
 		for (int i = 0; i < se.ptrTac2.weight.w.length; i++) se.ptrTac2.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
+		// Keep holdBias O(1) during float32 finite-diff check so tiny 1e-5 logit deltas aren't lost in float32 ulp cancellation.
+		se.holdBias.w[0] = 0.8f;
 		float[] slots = new float[ObsSpec.SLOTS_SIZE];
 		putSlot(slots, 1, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(slots, 3, ObsSpec.SF_PEARL, 0.50f, 0f); // Untrained Phase-2 item: MUST be masked!

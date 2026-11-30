@@ -8,9 +8,11 @@ import java.util.*;
 public final class MoveSearch {
 	public enum Kind { AFTER_PUNISH_CRIT, COMBO_START, HOLD_COMBO, COUNTER_CRIT, OPP_SHIELD_UP, LOW_HP_GAP, DRAW_SWORD }
 
-	/** Supervised heads: movement, sprint, jump, attack, use-item, pointer hotbar (never disturbs YAW/PITCH aim). */
+	/** Supervised heads on Pure Sword moments (never disturbs YAW/PITCH aim). */
 	public static final int SUPERVISE_HEADS = HumanImitation.HumanPolicy.STYLE_HEADS
 			| (1 << ActionSpace.USE_ITEM) | (1 << ActionSpace.HOTBAR_SLOT);
+	/** Surgical SMP-only heads so SMP item searches never distort 52-0 Pure Sword melee movement/aim weights. */
+	public static final int SMP_ITEM_HEADS = (1 << ActionSpace.USE_ITEM) | (1 << ActionSpace.HOTBAR_SLOT);
 
 	public enum Candidate {
 		CURRENT_POLICY(-1, -1, -1, -1, -1, 0),
@@ -279,7 +281,17 @@ public final class MoveSearch {
 			kfHist[ci][k] = histIn.clone();
 			kfSeen[ci][k] = seenIn.clone();
 			kfHPrev[ci][k] = hIn.clone();
-			kfMask[ci][k] = SUPERVISE_HEADS | ((c == Candidate.SPLASH_HEAL_POT && (!potDone || a[ActionSpace.USE_ITEM] == 1)) ? (1 << ActionSpace.PITCH) : 0);
+			boolean smpMoment = moment.smpKit && (moment.kind == Kind.OPP_SHIELD_UP || moment.kind == Kind.LOW_HP_GAP || moment.kind == Kind.DRAW_SWORD);
+			int mask;
+			if (smpMoment) {
+				mask = SMP_ITEM_HEADS;
+				if (c == Candidate.BACK_AND_EAT_GAP) mask |= (1 << ActionSpace.FORWARD);
+				if (c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.ATTACK] == 1) mask |= (1 << ActionSpace.ATTACK);
+				if (c == Candidate.SPLASH_HEAL_POT && (!potDone || a[ActionSpace.USE_ITEM] == 1)) mask |= (1 << ActionSpace.PITCH);
+			} else {
+				mask = SUPERVISE_HEADS | ((c == Candidate.SPLASH_HEAL_POT && (!potDone || a[ActionSpace.USE_ITEM] == 1)) ? (1 << ActionSpace.PITCH) : 0);
+			}
+			kfMask[ci][k] = mask;
 			for (int h = 0; h < ActionSpace.HEADS; h++) kfAct[ci][k][h] = (byte) a[h];
 		}
 
@@ -322,6 +334,7 @@ public final class MoveSearch {
 	private final float[][] bHist = new float[BATCH][], bSeen = new float[BATCH][], bHPrev = new float[BATCH][];
 	private final int[] bMask = new int[BATCH];
 	private final int[] bucketSize = new int[BUCKETS], bucketNext = new int[BUCKETS], activeBuckets = new int[BUCKETS];
+	private int freshWins;
 	private long searchesDone, targetsFound, potWins;
 	private final long[] kindWins = new long[Kind.values().length];
 
@@ -348,7 +361,24 @@ public final class MoveSearch {
 				+ " drw=" + kindWins[Kind.DRAW_SWORD.ordinal()];
 	}
 
-	public Moment sampleMoment(Random rng) {
+	public boolean consumeFreshWins() {
+		if (freshWins <= 0) return false;
+		freshWins = 0;
+		return true;
+	}
+
+	public Moment sampleMoment(Random rng) { return sampleMoment(rng, false); }
+
+	public Moment sampleMoment(Random rng, boolean smpFocus) {
+		if (smpFocus && rng.nextFloat() < 0.75f) {
+			int[] smpKinds = {Kind.OPP_SHIELD_UP.ordinal(), Kind.LOW_HP_GAP.ordinal(), Kind.DRAW_SWORD.ordinal()};
+			int smpNonEmpty = 0;
+			for (int k : smpKinds) if (mSize[k] > 0) smpNonEmpty++;
+			if (smpNonEmpty > 0) {
+				int pick = rng.nextInt(smpNonEmpty);
+				for (int k : smpKinds) if (mSize[k] > 0 && pick-- == 0) return moments[k][rng.nextInt(mSize[k])];
+			}
+		}
 		int nonEmpty = 0; for (int c : mSize) if (c > 0) nonEmpty++;
 		if (nonEmpty == 0) return null;
 		int pick = rng.nextInt(nonEmpty);
@@ -356,9 +386,10 @@ public final class MoveSearch {
 		return null;
 	}
 
-	public SearchJob startSearch(Random rng) { return startSearch(rng, 0, null); }
-	public SearchJob startSearch(Random rng, int lag, SwordNet opponent) {
-		Moment m = sampleMoment(rng);
+	public SearchJob startSearch(Random rng) { return startSearch(rng, 0, null, false); }
+	public SearchJob startSearch(Random rng, int lag, SwordNet opponent) { return startSearch(rng, lag, opponent, false); }
+	public SearchJob startSearch(Random rng, int lag, SwordNet opponent, boolean smpFocus) {
+		Moment m = sampleMoment(rng, smpFocus);
 		return m == null ? null : new SearchJob(m, lag, opponent);
 	}
 
@@ -385,6 +416,7 @@ public final class MoveSearch {
 			bucketSize[bucket] = Math.min(bucketSize[bucket] + 1, PER_BUCKET);
 		}
 		targetsFound++;
+		freshWins++;
 		kindWins[job.moment.kind.ordinal()]++;
 		if (isPotWin) potWins++;
 		return true;
