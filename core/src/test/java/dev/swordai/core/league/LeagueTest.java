@@ -1003,6 +1003,47 @@ final class LeagueTest {
 	}
 
 	@Test
+	void tacHeadsStrictlyZeroOnSwordAndActiveOnSmpItem() {
+		SwordNet net = new SwordNet(144L);
+		Random rng = new Random(144L);
+		Obs oSw = randomObs(rng), oPot = new Obs();
+		oPot.copyFrom(oSw);
+		Arrays.fill(oSw.slots, 0f); Arrays.fill(oPot.slots, 0f);
+		oSw.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] = 1f;
+		oSw.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_AXE] = 0f;
+		oPot.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] = 0f;
+		oPot.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_AXE] = 0f;
+		putSlot(oSw.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(oSw.slots, 3, ObsSpec.SF_POTION, 1.00f, 0f);
+		putSlot(oPot.slots, 0, ObsSpec.SF_SWORD, 0.85f, 0f);
+		putSlot(oPot.slots, 3, ObsSpec.SF_POTION, 1.00f, 1f);
+		float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
+		SwordNet.Workspace ws = net.newWorkspace();
+		net.forward(ws, ws.step, oSw.peri, oSw.fovea, oSw.vec, oSw.slots, oSw.terrain, zH, zS, zG, null);
+		float[] swBefore = ws.step.logits.clone();
+		net.forward(ws, ws.step, oPot.peri, oPot.fovea, oPot.vec, oPot.slots, oPot.terrain, zH, zS, zG, null);
+		float[] potBefore = ws.step.logits.clone();
+
+		// Perturb tac.heads.w strongly (simulating heavy Pot PITCH-down & USE=1 training):
+		Param tacW = null;
+		for (Param p : net.params.params()) if (p.name.equals("tac.heads.w")) { tacW = p; break; }
+		assertNotNull(tacW);
+		for (int i = 0; i < tacW.w.length; i++) tacW.w[i] = 1.5f;
+
+		net.forward(ws, ws.step, oSw.peri, oSw.fovea, oSw.vec, oSw.slots, oSw.terrain, zH, zS, zG, null);
+		assertArrayEquals(swBefore, ws.step.logits, 0f, "Holding Sword MUST receive 0.000000 logits from tacHeads");
+		ParamSet.zeroGrads(ws.grads);
+		Arrays.fill(ws.dLogits, 1f);
+		net.backward(ws, ws.step, oSw.peri, oSw.fovea, oSw.vec, oSw.slots, oSw.terrain, zH, zS, null, null, null);
+		for (float g : ws.grads[tacW.id]) assertEquals(0f, g, 0f, "Holding Sword MUST produce 0.000000 grad on tac.heads.w");
+
+		net.forward(ws, ws.step, oPot.peri, oPot.fovea, oPot.vec, oPot.slots, oPot.terrain, zH, zS, zG, null);
+		float maxPotDiff = 0f;
+		for (int i = 0; i < potBefore.length; i++) maxPotDiff = Math.max(maxPotDiff, Math.abs(ws.step.logits[i] - potBefore[i]));
+		assertTrue(maxPotDiff > 1.0f, "Holding Pot MUST activate tacHeads strongly: diff=" + maxPotDiff);
+	}
+
+	@Test
 	void net2NetSurgeryFromStage6Run140AnchorPreservesWeightsAndProtectsMidBiteGaps() throws Exception {
 		Path run140 = Path.of("..", "run", "swordai", "anchors", "smp-core-run140.bin");
 		if (!Files.exists(run140)) return;

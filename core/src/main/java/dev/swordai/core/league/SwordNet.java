@@ -108,7 +108,7 @@ public final class SwordNet {
 		final float[] cat = new float[CAT], wide = new float[64], oldT = new float[OLD], newT = new float[NEW];
 		final float[] terrH = new float[TERRAIN_DIM];
 		final float[] topPre = new float[TOP], moeRouterIn = new float[MOE_ROUTER_IN], top = new float[TOP], ptrIn = new float[PTR_IN], tacIn = new float[SlotEncoder.TAC_DIM];
-		boolean ownUsing;
+		boolean ownUsing, heldSmpItem;
 		final float[] hOut = new float[ObsMemory.GRU_HIDDEN];
 		final Gru.StepCache gruCache = gru.newStepCache();
 		final SlotEncoder.Cache slotCache = slotEncoder.newCache();
@@ -249,9 +249,11 @@ public final class SwordNet {
 		sc.tacIn[23] = Math.max(0f, 0.45f - hp) * 2.5f;
 		// Exact selected-item + offhand cues (permutation-invariant!) so tacHeads/ptrTac NEVER confuse holding Pearl/Pot/Web/Gap/Totem with Sword+Shield!
 		Arrays.fill(sc.tacIn, 24, SlotEncoder.TAC_DIM, 0f);
+		boolean heldAxeSlot = false;
 		for (int slIdx = 0; slIdx < ObsSpec.HOTBAR_SLOTS; slIdx++) {
 			int off = slIdx * ObsSpec.SLOT_FEATS;
 			if (sl[off + ObsSpec.SF_SELECTED] >= 0.5f && sl[off + ObsSpec.SF_PRESENT] >= 0.5f) {
+				heldAxeSlot = sl[off + ObsSpec.SF_AXE] >= 0.5f;
 				sc.tacIn[24] = sl[off + ObsSpec.SF_GAP];
 				sc.tacIn[25] = sl[off + ObsSpec.SF_POTION];
 				sc.tacIn[26] = sl[off + ObsSpec.SF_PEARL];
@@ -267,10 +269,14 @@ public final class SwordNet {
 			sc.tacIn[30] = sl[ohOff + ObsSpec.SF_TOTEM];
 		}
 		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.ownUsing, sc.base, sc.slotCache);
-		// Dedicated SMP tactical auxiliary head (zero-init Net2Net; adds PITCH-down pot/web & YAW-escape/F-totem cues without disturbing Pure Sword trunk!)
-		tacHeads.forward(sc.slotCache.tacH, 0, ws.tacLogits, 0);
-		for (int i = 0; i < ActionSpace.TOTAL_LOGITS; i++) {
-			if (i < HOTBAR_AT || i >= HOTBAR_AT + HOTBAR_SZ) sc.base[i] += ws.tacLogits[i];
+		// Dedicated SMP tactical auxiliary head: gated strictly on holding a non-Sword SMP item (Axe/Gap/Pot/Pearl/Web/Totem) so Pot/Web PITCH-down & consumable USE can NEVER leak into Pure Sword or Sword+Shield melee!
+		sc.heldSmpItem = heldAxeSlot || sc.tacIn[7] >= 0.5f || sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f
+				|| sc.tacIn[26] >= 0.5f || sc.tacIn[27] >= 0.5f || sc.tacIn[28] >= 0.5f;
+		if (sc.heldSmpItem) {
+			tacHeads.forward(sc.slotCache.tacH, 0, ws.tacLogits, 0);
+			for (int i = 0; i < ActionSpace.TOTAL_LOGITS; i++) {
+				if (i < HOTBAR_AT || i >= HOTBAR_AT + HOTBAR_SZ) sc.base[i] += ws.tacLogits[i];
+			}
 		}
 		System.arraycopy(sc.base, 0, sc.logits, 0, ActionSpace.TOTAL_LOGITS);
 	}
@@ -397,7 +403,8 @@ public final class SwordNet {
 		seenHeads.backward(seen, 0, ws.dBaseLogits, 0, null, 0, ws.grads);
 		kitHeads.backward(sc.slotCache.kitCtx, 0, ws.dBaseLogits, 0, ws.dKitCtx, 0, ws.grads);
 		terrHeads.backward(sc.terrH, 0, ws.dBaseLogits, 0, ws.dTerrH, 0, ws.grads);
-		tacHeads.backward(sc.slotCache.tacH, 0, ws.dBaseLogits, 0, ws.dTacH, 0, ws.grads);
+		if (sc.heldSmpItem) tacHeads.backward(sc.slotCache.tacH, 0, ws.dBaseLogits, 0, ws.dTacH, 0, ws.grads);
+		else Arrays.fill(ws.dTacH, 0f);
 		if (gruEnabled) gruHeads.backward(sc.hOut, 0, ws.dBaseLogits, 0, ws.dH, 0, ws.grads);
 		else Arrays.fill(ws.dH, 0f);
 

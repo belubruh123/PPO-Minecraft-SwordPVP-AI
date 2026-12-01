@@ -668,9 +668,9 @@ final class LeagueSession implements AgentSession {
 			}
 		}
 		if (stage >= 7 && moveSearch.smpTargetCount() >= 4) {
-			// Stage 7 Surgical SMP-Module Search: strictly fresh wins only (no stale-buffer hammering!) + SMP modules only (0.000 Pure Sword drift!)
+			// Stage 7 Surgical SMP-Module Search: strictly fresh wins only + isSmpSearchParam + heldSmpItem-gated tacHeads -> 0.000 drift to Pure Sword or Sword+Shield!
 			if (moveSearch.consumeFreshWins()) {
-				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, 2, 6e-5f, rng, true);
+				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, 4, 2e-4f, rng, true);
 			}
 		} else if (stage >= 5 && moveSearch.targetCount() >= 8) {
 			// In Stage 6 only take 2 gentle SMP-head supervised steps when a fresh search win arrived -> zero 250-epoch trunk memorization or Pure Sword drift!
