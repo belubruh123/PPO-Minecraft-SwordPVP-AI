@@ -28,7 +28,7 @@ public final class SparBot {
 	private Random rng = new Random(1L);
 	private int strafeDir = 1, strafeTimer;
 	private int sinceHitDealt = 100, sinceHitTaken = 100, ownCombo, critChain;
-	private int shieldHoldTicks, gapRetreatTicks, epTicks, potSplashTicks, potSplashSlot = -1;
+	private int shieldHoldTicks, forcedShieldTicks, gapRetreatTicks, epTicks, potSplashTicks, potSplashSlot = -1;
 	private int pearlTicks, pearlMode, webTicks; // pearlMode: 1 = escape away, 2 = chase healing opponent
 	private final float[] rays = new float[3];
 
@@ -42,14 +42,14 @@ public final class SparBot {
 		this.strafeTimer = 10 + rng.nextInt(20);
 		this.sinceHitDealt = 100; this.sinceHitTaken = 100;
 		this.ownCombo = 0; this.critChain = 0;
-		this.shieldHoldTicks = 0; this.gapRetreatTicks = 0;
+		this.shieldHoldTicks = 0; this.forcedShieldTicks = 0; this.gapRetreatTicks = 0;
 		this.epTicks = 0; this.potSplashTicks = 0; this.potSplashSlot = -1;
 		this.pearlTicks = 0; this.pearlMode = 0; this.webTicks = 0;
 		this.idmRec.reset();
 	}
 
 	public void idle(ServerPlayer bot) { body.idle(bot); }
-	public void forceShield(int ticks) { this.shieldHoldTicks = Math.max(this.shieldHoldTicks, ticks); }
+	public void forceShield(int ticks) { this.shieldHoldTicks = Math.max(this.shieldHoldTicks, ticks); this.forcedShieldTicks = Math.max(this.forcedShieldTicks, ticks); }
 	public void hitDealt() { sinceHitDealt = 0; ownCombo++; }
 	public void hitTaken() { sinceHitTaken = 0; ownCombo = 0; idmRec.tookHit = true; }
 
@@ -252,7 +252,7 @@ public final class SparBot {
 		}
 
 		// SMP Axe-break / Shield-block mindgames when SMP kit is active
-		if (smpKit && action[ActionSpace.OFFHAND_SWAP] == 0 && action[ActionSpace.HOTBAR_SLOT] == 0) {
+		if (smpKit && forcedShieldTicks <= 0 && action[ActionSpace.OFFHAND_SWAP] == 0 && action[ActionSpace.HOTBAR_SLOT] == 0) {
 			if (oppBlocking && axeSlot >= 0 && dist < 4.5f) {
 				shieldHoldTicks = 0;
 				if (selSlot != axeSlot) action[ActionSpace.HOTBAR_SLOT] = axeSlot + 1;
@@ -266,8 +266,9 @@ public final class SparBot {
 			action[ActionSpace.HOTBAR_SLOT] = swordSlot + 1;
 		}
 
-		if (shieldHoldTicks > 0 && shieldReady && !oppBlocking) {
+		if (shieldHoldTicks > 0 && shieldReady && (forcedShieldTicks > 0 || !oppBlocking)) {
 			shieldHoldTicks--;
+			if (forcedShieldTicks > 0) forcedShieldTicks--;
 			action[ActionSpace.FORWARD] = dist < 2.2f ? 2 : 0;
 			action[ActionSpace.STRAFE] = strafeDir;
 			action[ActionSpace.SPRINT] = 0;
@@ -278,7 +279,7 @@ public final class SparBot {
 			body.act(bot, opp, action, motor.yawRate(), motor.pitchRate());
 			return;
 		}
-		shieldHoldTicks = 0;
+		shieldHoldTicks = 0; forcedShieldTicks = 0;
 
 		int fwd = 1, strafe = dist < 4.5f ? strafeDir : 0, sprint = 1, jump = 0, attack = 0;
 		League.SparStyle activeStyle = style == League.SparStyle.MIXER

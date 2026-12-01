@@ -93,6 +93,7 @@ final class LeagueSession implements AgentSession {
 
 		if (mode == Mode.TRAIN) {
 			learner = new LeagueLearner(ROLLOUT, System.nanoTime());
+			learner.ppo.enableParallel(learner.actor, learner.critic);
 			if (Files.exists(ckpt)) learner.load(ckpt); else if (Files.exists(base)) learner.load(base);
 			learner.setGruEnabled(stage >= 3);
 			Path livePrior = SwordFiles.livePriorCheckpoint();
@@ -667,12 +668,9 @@ final class LeagueSession implements AgentSession {
 			}
 		}
 		if (stage >= 7 && moveSearch.smpTargetCount() >= 4) {
-			// Stage 7 Surgical SMP-Module Search: updates ONLY slot.*/kit.*/terr.*/tac.*/ar.use.*/use.hold.b -> mathematically 0.000 Pure Sword drift!
-			boolean fresh = moveSearch.consumeFreshWins();
-			if (fresh || moveSearch.smpTargetCount() >= 16) {
-				int searchSteps = fresh ? 4 : 2;
-				float searchLr = fresh ? 8e-5f : 5e-5f;
-				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, searchSteps, searchLr, rng, true);
+			// Stage 7 Surgical SMP-Module Search: strictly fresh wins only (no stale-buffer hammering!) + SMP modules only (0.000 Pure Sword drift!)
+			if (moveSearch.consumeFreshWins()) {
+				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, 2, 6e-5f, rng, true);
 			}
 		} else if (stage >= 5 && moveSearch.targetCount() >= 8) {
 			// In Stage 6 only take 2 gentle SMP-head supervised steps when a fresh search win arrived -> zero 250-epoch trunk memorization or Pure Sword drift!
@@ -754,9 +752,9 @@ final class LeagueSession implements AgentSession {
 			searchTick = 0;
 			activeLag = activeSearch.lag;
 			if (activeSearch.moment.kind == MoveSearch.Kind.OPP_SHIELD_UP) {
-				// Replay OPP_SHIELD_UP against shield-holding SparBot with shield forced up from tick 0 so AXE_BREAK_SWORD_CRIT faces a real blocking shield!
+				// Replay OPP_SHIELD_UP against shield-holding SparBot with shield held 45 ticks (2.25s) so ONLY a real Axe shield-break wins!
 				plan = EpisodePlan.ofSpar(League.SparStyle.MIXER, 0xA1F0L + activeSearch.moment.kind.ordinal(), false);
-				plan.forceBotShieldTicks = 18;
+				plan.forceBotShieldTicks = 45;
 			} else {
 				SwordNet sOpp = activeSearch.opponent != null ? activeSearch.opponent : selfNet;
 				plan = EpisodePlan.ofPilot(new LeaguePilots.NetPilot(sOpp, cfg.aimResponse, 1f, rng.nextLong(), null), 0xA1F0L + activeSearch.moment.kind.ordinal(), false);
@@ -835,27 +833,16 @@ final class LeagueSession implements AgentSession {
 	private MoveSearch.Kind detectMoment(LocalPlayer me, boolean dCrit, boolean dNow, boolean tNow, Truth truth) {
 		if (stage >= 6 && isSmpKit()) {
 			float meEffHp = me.getHealth() + me.getAbsorptionAmount();
-			if (stage >= 7 && currentKit == EpisodePlan.KitMode.SMP_FULL) {
-				if (meEffHp <= 8.5f && !InventoryObs.isTotem(me.getOffhandItem())
-						&& InventoryObs.findHotbarSlot(me, ObsSpec.SF_TOTEM) >= 0 && rng.nextFloat() < 0.70f) {
-					return MoveSearch.Kind.CRITICAL_RE_TOTEM;
-				}
-				if (meEffHp <= 10.5f && InventoryObs.findHotbarSlot(me, ObsSpec.SF_PEARL) >= 0
-						&& !me.isUsingItem() && rng.nextFloat() < 0.50f) {
-					return MoveSearch.Kind.LOW_HP_PEARL_ESCAPE;
-				}
-				if (meEffHp <= 12.5f && facts.reachDist < 4.5f && InventoryObs.findHotbarSlot(me, ObsSpec.SF_WEB) >= 0
-						&& !me.isUsingItem() && rng.nextFloat() < 0.50f) {
-					return MoveSearch.Kind.LOW_HP_WEB_TRAP;
-				}
-			}
-			if (truth.botShieldUp() && facts.reachDist < 5.2f && rng.nextFloat() < 0.50f) return MoveSearch.Kind.OPP_SHIELD_UP;
-			if (meEffHp <= 13f && (InventoryObs.findGapOnlySlot(me) >= 0 || InventoryObs.findHealPotSlot(me) >= 0)
-					&& !me.isUsingItem() && rng.nextFloat() < 0.40f) {
-				return MoveSearch.Kind.LOW_HP_GAP;
+			if (truth.botShieldUp() && facts.reachDist < 5.5f && rng.nextFloat() < 0.75f) return MoveSearch.Kind.OPP_SHIELD_UP;
+			if (meEffHp <= 12.5f && !me.isUsingItem() && rng.nextFloat() < 0.45f) {
+				boolean hasSurvival = InventoryObs.findGapOnlySlot(me) >= 0 || InventoryObs.findHealPotSlot(me) >= 0
+						|| (currentKit == EpisodePlan.KitMode.SMP_FULL && (InventoryObs.findHotbarSlot(me, ObsSpec.SF_PEARL) >= 0
+								|| InventoryObs.findHotbarSlot(me, ObsSpec.SF_WEB) >= 0
+								|| (meEffHp <= 8.5f && !InventoryObs.isTotem(me.getOffhandItem()) && InventoryObs.findHotbarSlot(me, ObsSpec.SF_TOTEM) >= 0)));
+				if (hasSurvival) return MoveSearch.Kind.LOW_HP_GAP;
 			}
 			var mh = me.getMainHandItem();
-			if (!InventoryObs.isSword(mh) && !InventoryObs.isAxe(mh) && facts.reachDist < 6.0f
+			if (meEffHp > 13f && !InventoryObs.isSword(mh) && !InventoryObs.isAxe(mh) && facts.reachDist < 6.0f
 					&& InventoryObs.findHotbarSlot(me, ObsSpec.SF_SWORD) >= 0 && rng.nextFloat() < 0.60f) {
 				return MoveSearch.Kind.DRAW_SWORD;
 			}

@@ -277,10 +277,11 @@ public final class LeagueLearner {
 					copyRows(sw, sm, sv, p, ObsSpec.STAGE6_VEC_HEAD_MASK, ObsSpec.VEC_HEAD_MASK, ActionSpace.HEADS, cols);
 				}
 			}
-			// 1c. Tactical pointer MLP widening from Stage 6 (16 -> 24 cues): preserve rows 0..15, zero new rows 16..23!
-			else if (p.name.equals("slot.ptrTac1.w") && sw.length == SlotEncoder.STAGE6_TAC_DIM * SlotEncoder.SLOT_DIM) {
+			// 1c. Tactical pointer MLP widening from Stage 6 (16 -> 32) or Stage 7a (24 -> 32): preserve existing rows, zero new rows!
+			else if (p.name.equals("slot.ptrTac1.w") && sw.length % SlotEncoder.SLOT_DIM == 0 && sw.length < p.w.length) {
+				int oldRows = sw.length / SlotEncoder.SLOT_DIM;
 				zeroParam(p);
-				copyRows(sw, sm, sv, p, 0, 0, SlotEncoder.STAGE6_TAC_DIM, SlotEncoder.SLOT_DIM);
+				copyRows(sw, sm, sv, p, 0, 0, oldRows, SlotEncoder.SLOT_DIM);
 			}
 			// 2. GRU 128 -> 256 block-preserving surgery (old units 0..127 keep exact dynamics; new units 128..255 decoupled at tick 0)
 			else if (p.name.equals("gru.in.w") && savedGru < newH && sw.length == SwordNet.CAT * 3 * savedGru) {

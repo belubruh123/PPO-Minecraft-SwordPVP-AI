@@ -247,6 +247,25 @@ public final class SwordNet {
 		sc.tacIn[21] = Math.max(vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_LEFT], vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_RIGHT]);
 		sc.tacIn[22] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_SINCE_HIT_TAKEN];
 		sc.tacIn[23] = Math.max(0f, 0.45f - hp) * 2.5f;
+		// Exact selected-item + offhand cues (permutation-invariant!) so tacHeads/ptrTac NEVER confuse holding Pearl/Pot/Web/Gap/Totem with Sword+Shield!
+		Arrays.fill(sc.tacIn, 24, SlotEncoder.TAC_DIM, 0f);
+		for (int slIdx = 0; slIdx < ObsSpec.HOTBAR_SLOTS; slIdx++) {
+			int off = slIdx * ObsSpec.SLOT_FEATS;
+			if (sl[off + ObsSpec.SF_SELECTED] >= 0.5f && sl[off + ObsSpec.SF_PRESENT] >= 0.5f) {
+				sc.tacIn[24] = sl[off + ObsSpec.SF_GAP];
+				sc.tacIn[25] = sl[off + ObsSpec.SF_POTION];
+				sc.tacIn[26] = sl[off + ObsSpec.SF_PEARL];
+				sc.tacIn[27] = sl[off + ObsSpec.SF_WEB];
+				sc.tacIn[28] = sl[off + ObsSpec.SF_TOTEM];
+				sc.tacIn[31] = sl[off + ObsSpec.SF_COOLDOWN];
+				break;
+			}
+		}
+		int ohOff = ObsSpec.OFFHAND_SLOT * ObsSpec.SLOT_FEATS;
+		if (sl[ohOff + ObsSpec.SF_PRESENT] >= 0.5f) {
+			sc.tacIn[29] = sl[ohOff + ObsSpec.SF_SHIELD];
+			sc.tacIn[30] = sl[ohOff + ObsSpec.SF_TOTEM];
+		}
 		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.ownUsing, sc.base, sc.slotCache);
 		// Dedicated SMP tactical auxiliary head (zero-init Net2Net; adds PITCH-down pot/web & YAW-escape/F-totem cues without disturbing Pure Sword trunk!)
 		tacHeads.forward(sc.slotCache.tacH, 0, ws.tacLogits, 0);

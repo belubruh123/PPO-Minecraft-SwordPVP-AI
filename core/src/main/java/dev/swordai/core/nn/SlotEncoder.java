@@ -19,7 +19,8 @@ public final class SlotEncoder {
 	public static final int SLOT_DIM = 32;
 	public static final int KIT_DIM = 2 * SLOT_DIM;
 	public static final int STAGE6_TAC_DIM = 16;
-	public static final int TAC_DIM = 24;
+	public static final int STAGE7A_TAC_DIM = 24;
+	public static final int TAC_DIM = 32;
 	/** Soft-capping bounds (Gemma/AlphaZero logit tanh cap): main trunk is bounded to +/-1.5 so it can NEVER drown out the +/-4.0 tactical MLP! */
 	public static final float C_MAIN = 1.5f;
 	public static final float C_TAC = 4.0f;

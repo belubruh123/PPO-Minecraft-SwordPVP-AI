@@ -985,6 +985,40 @@ final class LeagueTest {
 		assertTrue(pGapHold > 0.85f, "Stage 7 slot.useHold.b must hold Gap while eating (was 31% in Run 140!): got " + pGapHold);
 	}
 
+	@Test
+	void parallelPpoMatchesSequentialExact() {
+		LeagueLearner seq = new LeagueLearner(256, 77L);
+		LeagueLearner par = new LeagueLearner(256, 77L);
+		par.ppo.enableParallel(par.actor, par.critic);
+		SwordNet prior = new SwordNet(77L);
+		LeagueLearner.copyWeights(seq.actor, prior);
+		Random rng = new Random(1234L);
+		LeagueLearner.Decision dec = new LeagueLearner.Decision();
+		for (int t = 0; t < 256; t++) {
+			Obs o = randomObs(rng);
+			putSlot(o.slots, t % 9, ObsSpec.SF_SWORD, 0.85f, 1f);
+			putSlot(o.slots, (t + 2) % 9, ObsSpec.SF_PEARL, 0.50f, 0f);
+			boolean done = (t % 64 == 63);
+			seq.decide(o, ActionSpace.PHASE1_HEADS, false, 1f, dec);
+			seq.record(o, ActionSpace.PHASE1_HEADS, dec, done ? 1f : 0.01f, done, null, 0f);
+			par.rollout.add(o, seq.lastHistIn(), seq.lastSeenIn(), seq.lastHiddenIn(), ActionSpace.PHASE1_HEADS,
+					dec.action, dec.logp, dec.value, done ? 1f : 0.01f, done, null, 0f);
+		}
+		LeaguePpo.Stats sSeq = seq.update(0f, prior, 0.02f, 0f);
+		LeaguePpo.Stats sPar = par.update(0f, prior, 0.02f, 0f);
+		assertEquals(sSeq.policyLoss, sPar.policyLoss, 1e-5f);
+		assertEquals(sSeq.valueLoss, sPar.valueLoss, 1e-5f);
+		assertEquals(sSeq.approxKl, sPar.approxKl, 1e-5f);
+		for (int i = 0; i < seq.actor.params.params().size(); i++) {
+			assertArrayEquals(seq.actor.params.params().get(i).w, par.actor.params.params().get(i).w, 1e-5f,
+					"Parallel PPO actor param mismatch: " + seq.actor.params.params().get(i).name);
+		}
+		for (int i = 0; i < seq.critic.params.params().size(); i++) {
+			assertArrayEquals(seq.critic.params.params().get(i).w, par.critic.params.params().get(i).w, 1e-5f,
+					"Parallel PPO critic param mismatch: " + seq.critic.params.params().get(i).name);
+		}
+	}
+
 	private static void putSlot(float[] slots, int idx, int cat, float tier, float selected) {
 		int off = idx * ObsSpec.SLOT_FEATS;
 		slots[off + ObsSpec.SF_PRESENT] = 1f;

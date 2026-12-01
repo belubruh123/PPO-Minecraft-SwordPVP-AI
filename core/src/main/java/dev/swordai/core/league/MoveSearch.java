@@ -8,8 +8,7 @@ import java.util.*;
 public final class MoveSearch {
 	public enum Kind {
 		AFTER_PUNISH_CRIT, COMBO_START, HOLD_COMBO, COUNTER_CRIT,
-		OPP_SHIELD_UP, LOW_HP_GAP, DRAW_SWORD,
-		LOW_HP_PEARL_ESCAPE, LOW_HP_WEB_TRAP, CRITICAL_RE_TOTEM
+		OPP_SHIELD_UP, LOW_HP_GAP, DRAW_SWORD
 	}
 
 	/** Supervised heads on Pure Sword moments (never disturbs YAW/PITCH aim). */
@@ -28,7 +27,7 @@ public final class MoveSearch {
 		UPPERCUT_CHASE(1, 0, 1, 1, 1, 6),
 		// SMP Phase 1 + Stage 7 macros (only tested when kit contains the required item; evaluated purely by arena dmg/KO outcome)
 		RAISE_SHIELD(2, 0, 0, 0, 0, 12),
-		AXE_BREAK_SWORD_CRIT(1, 0, 1, 0, 1, 22),
+		AXE_BREAK_SWORD_CRIT(1, 0, 1, 0, 1, 28),
 		BACK_AND_EAT_GAP(2, 0, 0, 1, 0, 52),
 		SPLASH_HEAL_POT(2, 0, 0, 0, 0, 12),
 		PEARL_ESCAPE_REHEAL(1, 0, 1, 1, 0, 60),
@@ -276,7 +275,7 @@ public final class MoveSearch {
 		}
 	}
 
-	public static final int MACRO_TICKS = 4, ROLLOUT_TICKS = 32, GAP_ROLLOUT_TICKS = 68, REPEATS = 3, MAX_KEYFRAMES = 5;
+	public static final int MACRO_TICKS = 4, ROLLOUT_TICKS = 32, SHIELD_ROLLOUT_TICKS = 56, GAP_ROLLOUT_TICKS = 68, REPEATS = 3, MAX_KEYFRAMES = 5;
 	public static final float MIN_MARGIN = 1.0f;
 
 	public static final class Moment {
@@ -326,6 +325,14 @@ public final class MoveSearch {
 			this.kfMask = new int[nc][MAX_KEYFRAMES];
 		}
 
+		private static boolean hasHotbarItem(float[] slots, int cat, float minTier) {
+			for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) {
+				int o = i * ObsSpec.SLOT_FEATS;
+				if (slots[o + ObsSpec.SF_PRESENT] >= 0.5f && slots[o + cat] >= 0.5f && slots[o + ObsSpec.SF_TIER] >= minTier) return true;
+			}
+			return false;
+		}
+
 		private static Candidate[] candidatesFor(Moment m) {
 			if (!m.smpKit) {
 				return new Candidate[] {
@@ -339,18 +346,20 @@ public final class MoveSearch {
 				};
 			}
 			if (m.kind == Kind.LOW_HP_GAP) {
-				return m.fullSmpKit
-						? new Candidate[] { Candidate.CURRENT_POLICY, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP, Candidate.WEB_TRAP_AND_HEAL, Candidate.PEARL_ESCAPE_REHEAL }
-						: new Candidate[] { Candidate.CURRENT_POLICY, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP, Candidate.RAISE_SHIELD, Candidate.S_FLY_OUT };
-			}
-			if (m.kind == Kind.LOW_HP_PEARL_ESCAPE) {
-				return new Candidate[] { Candidate.CURRENT_POLICY, Candidate.PEARL_ESCAPE_REHEAL, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP };
-			}
-			if (m.kind == Kind.LOW_HP_WEB_TRAP) {
-				return new Candidate[] { Candidate.CURRENT_POLICY, Candidate.WEB_TRAP_AND_HEAL, Candidate.BACK_AND_EAT_GAP, Candidate.RAISE_SHIELD };
-			}
-			if (m.kind == Kind.CRITICAL_RE_TOTEM) {
-				return new Candidate[] { Candidate.CURRENT_POLICY, Candidate.RE_TOTEM_OFFHAND, Candidate.PEARL_ESCAPE_REHEAL, Candidate.SPLASH_HEAL_POT };
+				// Unified AlphaZero low-HP survival competition: pit ALL available survival macros head-to-head on the EXACT same moment -> keep ONLY the single arena winner!
+				List<Candidate> cs = new ArrayList<>();
+				cs.add(Candidate.CURRENT_POLICY);
+				float hp = m.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH];
+				if (hasHotbarItem(m.slots, ObsSpec.SF_POTION, 0.95f)) cs.add(Candidate.SPLASH_HEAL_POT);
+				if (hasHotbarItem(m.slots, ObsSpec.SF_GAP, 0.60f)) cs.add(Candidate.BACK_AND_EAT_GAP);
+				if (m.fullSmpKit) {
+					if (hasHotbarItem(m.slots, ObsSpec.SF_WEB, 0f)) cs.add(Candidate.WEB_TRAP_AND_HEAL);
+					if (hp <= 0.55f && hasHotbarItem(m.slots, ObsSpec.SF_PEARL, 0f)) cs.add(Candidate.PEARL_ESCAPE_REHEAL);
+					boolean offTotem = m.slots[ObsSpec.OFFHAND_SLOT * ObsSpec.SLOT_FEATS + ObsSpec.SF_TOTEM] >= 0.5f;
+					if (hp <= 0.42f && !offTotem && hasHotbarItem(m.slots, ObsSpec.SF_TOTEM, 0f)) cs.add(Candidate.RE_TOTEM_OFFHAND);
+				}
+				if (cs.size() == 1) cs.add(Candidate.RAISE_SHIELD);
+				return cs.toArray(new Candidate[0]);
 			}
 			if (m.kind == Kind.DRAW_SWORD) {
 				return new Candidate[] {
@@ -365,8 +374,9 @@ public final class MoveSearch {
 
 		public int rolloutTicks() {
 			Candidate c = currentCandidate();
-			return (c == Candidate.BACK_AND_EAT_GAP || c == Candidate.PEARL_ESCAPE_REHEAL || c == Candidate.WEB_TRAP_AND_HEAL)
-					? GAP_ROLLOUT_TICKS : ROLLOUT_TICKS;
+			if (c == Candidate.BACK_AND_EAT_GAP || c == Candidate.PEARL_ESCAPE_REHEAL || c == Candidate.WEB_TRAP_AND_HEAL) return GAP_ROLLOUT_TICKS;
+			if (moment.kind == Kind.OPP_SHIELD_UP) return SHIELD_ROLLOUT_TICKS;
+			return ROLLOUT_TICKS;
 		}
 		public boolean finished() { return ci >= cands.length; }
 		public Candidate currentCandidate() { return cands[Math.min(ci, cands.length - 1)]; }
@@ -407,7 +417,13 @@ public final class MoveSearch {
 			boolean smpMoment = moment.smpKit && moment.kind.ordinal() >= Kind.OPP_SHIELD_UP.ordinal();
 			int mask;
 			if (smpMoment) {
-				mask = SMP_ITEM_HEADS;
+				// Supervise HOTBAR_SLOT always; supervise USE_ITEM ONLY on active-use ticks (a[USE_ITEM]==1) or wrong-Pearl suppression so USE_ITEM=0 setup ticks NEVER erode shield/gap holds!
+				mask = (1 << ActionSpace.HOTBAR_SLOT);
+				boolean holdingPearl = curSlot >= 0 && curSlot < ObsSpec.HOTBAR_SLOTS
+						&& obs.slots[curSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_PEARL] >= 0.5f;
+				if (a[ActionSpace.USE_ITEM] == 1 || (holdingPearl && a[ActionSpace.USE_ITEM] == 0)) {
+					mask |= (1 << ActionSpace.USE_ITEM);
+				}
 				if (c == Candidate.BACK_AND_EAT_GAP || c == Candidate.PEARL_ESCAPE_REHEAL || c == Candidate.WEB_TRAP_AND_HEAL) {
 					mask |= (1 << ActionSpace.FORWARD);
 				}
@@ -417,7 +433,7 @@ public final class MoveSearch {
 				if (c == Candidate.WEB_TRAP_AND_HEAL) {
 					mask |= (1 << ActionSpace.PITCH);
 				}
-				if (c == Candidate.RE_TOTEM_OFFHAND) {
+				if (c == Candidate.RE_TOTEM_OFFHAND && a[ActionSpace.OFFHAND_SWAP] == 1) {
 					mask |= (1 << ActionSpace.OFFHAND_SWAP);
 				}
 				if (c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.ATTACK] == 1) mask |= (1 << ActionSpace.ATTACK);
@@ -453,7 +469,7 @@ public final class MoveSearch {
 		public byte[] candidateAction(int i) { return kfAct[i][0]; }
 	}
 
-	private static final int PER_KIND = 48, BUCKETS = Kind.values().length + 1, PER_BUCKET = 256, TARGET_CAP = BUCKETS * PER_BUCKET, BATCH = 32;
+	private static final int PER_KIND = 48, BUCKETS = Kind.values().length, PER_BUCKET = 256, TARGET_CAP = BUCKETS * PER_BUCKET, BATCH = 32;
 	private final Moment[][] moments = new Moment[Kind.values().length][PER_KIND];
 	private final int[] mSize = new int[Kind.values().length], mNext = new int[Kind.values().length];
 	private final byte[][] tPeri = new byte[TARGET_CAP][ObsSpec.PERI_SIZE], tFovea = new byte[TARGET_CAP][ObsSpec.FOVEA_SIZE];
@@ -469,8 +485,9 @@ public final class MoveSearch {
 	private final int[] bMask = new int[BATCH];
 	private final int[] bucketSize = new int[BUCKETS], bucketNext = new int[BUCKETS], activeBuckets = new int[BUCKETS];
 	private int freshWins;
-	private long searchesDone, targetsFound, potWins;
+	private long searchesDone, targetsFound;
 	private final long[] kindWins = new long[Kind.values().length];
+	private final long[] candWins = new long[Candidate.values().length];
 
 	public void recordMoment(Kind kind, double[] state, Obs obs, float[] histIn, float[] seenIn, float[] hIn) {
 		recordMoment(kind, false, false, state, obs, histIn, seenIn, hIn);
@@ -498,12 +515,12 @@ public final class MoveSearch {
 	public long searchesDone() { return searchesDone; }
 	public long targetsFound() { return targetsFound; }
 	public String smpWinsSummary() {
-		return "ax=" + kindWins[Kind.OPP_SHIELD_UP.ordinal()]
-				+ " gp=" + kindWins[Kind.LOW_HP_GAP.ordinal()]
-				+ " pot=" + potWins
-				+ " prl=" + kindWins[Kind.LOW_HP_PEARL_ESCAPE.ordinal()]
-				+ " wb=" + kindWins[Kind.LOW_HP_WEB_TRAP.ordinal()]
-				+ " tm=" + kindWins[Kind.CRITICAL_RE_TOTEM.ordinal()]
+		return "ax=" + candWins[Candidate.AXE_BREAK_SWORD_CRIT.ordinal()]
+				+ " gp=" + candWins[Candidate.BACK_AND_EAT_GAP.ordinal()]
+				+ " pot=" + candWins[Candidate.SPLASH_HEAL_POT.ordinal()]
+				+ " prl=" + candWins[Candidate.PEARL_ESCAPE_REHEAL.ordinal()]
+				+ " wb=" + candWins[Candidate.WEB_TRAP_AND_HEAL.ordinal()]
+				+ " tm=" + candWins[Candidate.RE_TOTEM_OFFHAND.ordinal()]
 				+ " drw=" + kindWins[Kind.DRAW_SWORD.ordinal()];
 	}
 
@@ -544,8 +561,8 @@ public final class MoveSearch {
 		searchesDone++;
 		int win = job.winningCandidate();
 		if (win < 0 || job.kfCount[win] <= 0) return false;
-		boolean isPotWin = job.cands[win] == Candidate.SPLASH_HEAL_POT;
-		int bucket = isPotWin ? Kind.values().length : job.moment.kind.ordinal();
+		// Store strictly in the moment's own bucket so unified LOW_HP_GAP never splits into contradictory colliding buckets!
+		int bucket = job.moment.kind.ordinal();
 		for (int k = 0; k < job.kfCount[win]; k++) {
 			int i = bucket * PER_BUCKET + bucketNext[bucket];
 			System.arraycopy(job.kfPeri[win][k], 0, tPeri[i], 0, ObsSpec.PERI_SIZE);
@@ -564,7 +581,7 @@ public final class MoveSearch {
 		targetsFound++;
 		freshWins++;
 		kindWins[job.moment.kind.ordinal()]++;
-		if (isPotWin) potWins++;
+		candWins[job.cands[win].ordinal()]++;
 		return true;
 	}
 
