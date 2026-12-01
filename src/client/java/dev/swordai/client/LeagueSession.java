@@ -816,6 +816,12 @@ final class LeagueSession implements AgentSession {
 			}
 			if (stage >= 5 && currentMatch.startMoment != null && !plan.terraced) {
 				plan.scene = currentMatch.startMoment.arenaState;
+			} else if (fullSmp && rng.nextFloat() < 0.15f) {
+				// 15% post-Pearl distant 360-deg scouting spawns (12-24 blocks apart) so agent learns to scan & re-acquire far opponents.
+				plan.maxBearingDeg = 180f;
+				plan.minDistance = 12.0f;
+				plan.maxDistance = 24.0f;
+				observer.simulateLostSight(rng.nextInt(3) - 1);
 			} else if (rng.nextFloat() < 0.20f) {
 				// 20% 360-degree spawns including ultra-close (0.2-1.4 block) pass-through drills so lost-track vanishes.
 				plan.maxBearingDeg = 180f;

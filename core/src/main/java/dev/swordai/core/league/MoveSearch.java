@@ -390,20 +390,34 @@ public final class MoveSearch {
 			noteStep(tick, -1, false, obs, histIn, seenIn, hIn, a);
 		}
 
-		/** Captures tick-0 plus multi-step SMP transition keyframes (real slot switches, axe breaks, sustained shield/gap hold, foot-splash pot). */
+		/** Captures tick-0 plus multi-step SMP transition keyframes (real slot switches, axe breaks, balanced consumable USE, foot-splash pot). */
 		public void noteStep(int tick, int curSlot, boolean potDone, Obs obs, float[] histIn, float[] seenIn, float[] hIn, int[] a) {
 			if (ci >= cands.length || ri > 0 || kfCount[ci] >= MAX_KEYFRAMES || obs == null) return;
 			Candidate c = cands[ci];
+			int heldSlot = curSlot;
+			if (heldSlot < 0 && obs.slots != null) {
+				for (int s = 0; s < ObsSpec.HOTBAR_SLOTS; s++) {
+					if (obs.slots[s * ObsSpec.SLOT_FEATS + ObsSpec.SF_SELECTED] >= 0.5f) { heldSlot = s; break; }
+				}
+			}
+			boolean holdingAxe = heldSlot >= 0 && heldSlot < ObsSpec.HOTBAR_SLOTS && obs.slots != null
+					&& obs.slots[heldSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_AXE] >= 0.5f;
+			boolean holdingConsumable = heldSlot >= 0 && heldSlot < ObsSpec.HOTBAR_SLOTS && obs.slots != null
+					&& (obs.slots[heldSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_GAP] >= 0.5f
+					|| obs.slots[heldSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_POTION] >= 0.5f
+					|| obs.slots[heldSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_PEARL] >= 0.5f
+					|| obs.slots[heldSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_WEB] >= 0.5f);
 			int hb = a[ActionSpace.HOTBAR_SLOT];
-			boolean switchedSlot = hb >= 1 && hb <= ObsSpec.HOTBAR_SLOTS && (curSlot < 0 || hb - 1 != curSlot);
+			boolean switchedSlot = hb >= 1 && hb <= ObsSpec.HOTBAR_SLOTS && (heldSlot < 0 || hb - 1 != heldSlot);
 			boolean skipWaitTick0 = (tick == 0 && c == Candidate.AXE_BREAK_SWORD_CRIT && !switchedSlot && a[ActionSpace.ATTACK] == 0);
 			boolean take = (tick == 0 && !skipWaitTick0)
 					|| switchedSlot
 					|| a[ActionSpace.OFFHAND_SWAP] == 1
-					|| (c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.ATTACK] == 1)
+					|| (c == Candidate.AXE_BREAK_SWORD_CRIT && holdingAxe && (a[ActionSpace.ATTACK] == 1 || tick == 5))
 					|| ((c == Candidate.SPLASH_HEAL_POT || c == Candidate.WEB_TRAP_AND_HEAL || c == Candidate.PEARL_ESCAPE_REHEAL)
 							&& (tick == 1 || tick == 2 || a[ActionSpace.USE_ITEM] == 1))
-					|| (a[ActionSpace.USE_ITEM] == 1 && (tick == 2 || tick == 6 || tick == 14 || tick == 24));
+					|| (c == Candidate.BACK_AND_EAT_GAP && holdingConsumable && (tick == 2 || (a[ActionSpace.USE_ITEM] == 1 && (tick == 14 || tick == 24))))
+					|| (c != Candidate.BACK_AND_EAT_GAP && holdingConsumable && a[ActionSpace.USE_ITEM] == 1 && (tick == 6 || tick == 14 || tick == 24));
 			if (!take) return;
 			int k = kfCount[ci]++;
 			kfPeri[ci][k] = obs.peri.clone();
@@ -417,11 +431,9 @@ public final class MoveSearch {
 			boolean smpMoment = moment.smpKit && moment.kind.ordinal() >= Kind.OPP_SHIELD_UP.ordinal();
 			int mask;
 			if (smpMoment) {
-				// Supervise HOTBAR_SLOT always; supervise USE_ITEM ONLY on active-use ticks (a[USE_ITEM]==1) or wrong-Pearl suppression so USE_ITEM=0 setup ticks NEVER erode shield/gap holds!
+				// Supervise HOTBAR_SLOT always; supervise USE_ITEM ONLY when holding a non-weapon consumable (Gap/Pot/Pearl/Web) — BOTH 0 (aiming/wall/high-HP) AND 1 (ready/eating) — NEVER on Sword/Axe so Sword+Shield stays 100% pure PPO!
 				mask = (1 << ActionSpace.HOTBAR_SLOT);
-				boolean holdingPearl = curSlot >= 0 && curSlot < ObsSpec.HOTBAR_SLOTS
-						&& obs.slots[curSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_PEARL] >= 0.5f;
-				if (a[ActionSpace.USE_ITEM] == 1 || (holdingPearl && a[ActionSpace.USE_ITEM] == 0)) {
+				if (holdingConsumable) {
 					mask |= (1 << ActionSpace.USE_ITEM);
 				}
 				if (c == Candidate.BACK_AND_EAT_GAP || c == Candidate.PEARL_ESCAPE_REHEAL || c == Candidate.WEB_TRAP_AND_HEAL) {
@@ -436,7 +448,7 @@ public final class MoveSearch {
 				if (c == Candidate.RE_TOTEM_OFFHAND && a[ActionSpace.OFFHAND_SWAP] == 1) {
 					mask |= (1 << ActionSpace.OFFHAND_SWAP);
 				}
-				if (c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.ATTACK] == 1) mask |= (1 << ActionSpace.ATTACK);
+				if (c == Candidate.AXE_BREAK_SWORD_CRIT && holdingAxe) mask |= (1 << ActionSpace.ATTACK);
 				if (c == Candidate.SPLASH_HEAL_POT && (!potDone || a[ActionSpace.USE_ITEM] == 1)) mask |= (1 << ActionSpace.PITCH);
 			} else {
 				mask = SUPERVISE_HEADS | ((c == Candidate.SPLASH_HEAL_POT && (!potDone || a[ActionSpace.USE_ITEM] == 1)) ? (1 << ActionSpace.PITCH) : 0);
@@ -467,6 +479,7 @@ public final class MoveSearch {
 			return best;
 		}
 		public byte[] candidateAction(int i) { return kfAct[i][0]; }
+		int keyframeMask(int i, int k) { return kfMask[i][k]; }
 	}
 
 	private static final int PER_KIND = 48, BUCKETS = Kind.values().length, PER_BUCKET = 256, TARGET_CAP = BUCKETS * PER_BUCKET, BATCH = 32;

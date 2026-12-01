@@ -365,7 +365,7 @@ public final class LeaguePpo {
 		if (totalHeads == 0) return 0f;
 		if (smpModulesOnly) {
 			for (Param p : actor.params.params()) {
-				if (!SwordNet.isSmpModuleParam(p.name)) Arrays.fill(actorWs.grads[p.id], 0f);
+				if (!SwordNet.isSmpSearchParam(p.name)) Arrays.fill(actorWs.grads[p.id], 0f);
 			}
 		}
 		Adam.step(actor.params, actorWs.grads, stepLr, 1f / count, MAX_GRAD_NORM);

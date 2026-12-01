@@ -344,7 +344,7 @@ public final class ArenaServer {
 				p.setItemInHand(InteractionHand.OFF_HAND, totem);
 				inv.setItem(slots[8], shield);
 			}
-			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.65f) ? swordSlot : slots[1 + r.nextInt(8)]);
+			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.75f) ? swordSlot : slots[1 + r.nextInt(8)]);
 		} else if (kit == EpisodePlan.KitMode.SMP_PHASE1) {
 			inv.setItem(slots[1], kitItem(Items.DIAMOND_AXE));
 			inv.setItem(slots[2], new ItemStack(Items.GOLDEN_APPLE, 3));

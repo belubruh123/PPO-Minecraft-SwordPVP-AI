@@ -931,14 +931,17 @@ final class LeagueTest {
 	}
 
 	@Test
-	void smpOnlySupervisedStepPreservesPureSwordWeightsExact() {
+	void smpOnlySupervisedStepPreservesPureSwordAndHeldItemBlindWeightsExact() {
 		LeagueLearner learner = new LeagueLearner(128, 888L);
 		Random rng = new Random(888L);
-		// Snapshot all Pure Sword core weights before SMP-only MoveSearch step!
+		// Snapshot EVERY param outside isSmpSearchParam (all Pure Sword core + held-item-blind kit.*/ar.use.*/use.*/tac.heads.b/slot.hold.b/slot.useHold.b)!
 		java.util.Map<String, float[]> before = new java.util.HashMap<>();
 		for (Param p : learner.actor.params.params()) {
-			if (!SwordNet.isSmpModuleParam(p.name)) before.put(p.name, p.w.clone());
+			if (!SwordNet.isSmpSearchParam(p.name)) before.put(p.name, p.w.clone());
 		}
+		assertTrue(before.containsKey("kit.heads.w") && before.containsKey("ar.use.w") && before.containsKey("use.hold.b")
+				&& before.containsKey("tac.heads.b") && before.containsKey("slot.hold.b") && before.containsKey("slot.useHold.b"),
+				"Held-item-blind USE_ITEM / hysteresis params must be frozen during MoveSearch");
 		Obs o = randomObs(rng);
 		putSlot(o.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(o.slots, 4, ObsSpec.SF_AXE, 0.85f, 0f);
@@ -950,12 +953,53 @@ final class LeagueTest {
 				new float[][]{new float[ObsMemory.SEEN]}, new float[][]{new float[ObsMemory.GRU_HIDDEN]},
 				new byte[][]{act}, masks, 1, 1e-3f, MoveSearch.SMP_ITEM_HEADS, true);
 		assertTrue(Float.isFinite(ce) && ce > 0f);
-		// EVERY single Pure Sword weight must be BIT-FOR-BIT identical (0.000 drift)!
+		// EVERY single Pure Sword AND held-item-blind param must be BIT-FOR-BIT identical (0.000 drift)!
 		for (Param p : learner.actor.params.params()) {
-			if (!SwordNet.isSmpModuleParam(p.name)) {
-				assertArrayEquals(before.get(p.name), p.w, 0f, "SMP-only search must NOT modify Pure Sword param: " + p.name);
+			if (!SwordNet.isSmpSearchParam(p.name)) {
+				assertArrayEquals(before.get(p.name), p.w, 0f, "SMP-only search must NOT modify param: " + p.name);
 			}
 		}
+	}
+
+	@Test
+	void moveSearchNeverSupervisesUseItemOnSwordOrAxe() {
+		Random rng = new Random(143L);
+		Obs oSw = randomObs(rng), oPrl = randomObs(rng);
+		Arrays.fill(oSw.slots, 0f); Arrays.fill(oPrl.slots, 0f);
+		putSlot(oSw.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(oSw.slots, 1, ObsSpec.SF_PEARL, 0.50f, 0f);
+		putSlot(oSw.slots, 9, ObsSpec.SF_SHIELD, 0.50f, 0.5f);
+		putSlot(oPrl.slots, 0, ObsSpec.SF_SWORD, 0.85f, 0f);
+		putSlot(oPrl.slots, 1, ObsSpec.SF_PEARL, 0.50f, 1f);
+		putSlot(oPrl.slots, 9, ObsSpec.SF_SHIELD, 0.50f, 0.5f);
+		oSw.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.35f;
+		oPrl.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.35f;
+
+		MoveSearch ms = new MoveSearch();
+		float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
+		ms.recordMoment(MoveSearch.Kind.LOW_HP_GAP, true, true, new double[30], oSw, zH, zS, zG);
+		MoveSearch.SearchJob job = ms.startSearch(rng, 0, null, true);
+		// Advance past CURRENT_POLICY to PEARL_ESCAPE_REHEAL
+		while (!job.finished() && job.currentCandidate() != MoveSearch.Candidate.PEARL_ESCAPE_REHEAL) {
+			job.finishTrial(0f, false, false);
+		}
+		assertEquals(MoveSearch.Candidate.PEARL_ESCAPE_REHEAL, job.currentCandidate());
+		int[] aSwitch = new int[ActionSpace.HEADS]; aSwitch[ActionSpace.HOTBAR_SLOT] = 2; aSwitch[ActionSpace.USE_ITEM] = 1;
+		int[] aPearlWait = new int[ActionSpace.HEADS]; aPearlWait[ActionSpace.HOTBAR_SLOT] = 2; aPearlWait[ActionSpace.USE_ITEM] = 0;
+		int[] aPearlThrow = new int[ActionSpace.HEADS]; aPearlThrow[ActionSpace.HOTBAR_SLOT] = 2; aPearlThrow[ActionSpace.USE_ITEM] = 1;
+		// Tick 0 holding Sword -> USE_ITEM MUST NOT be masked even if a[USE_ITEM]==1!
+		int candIdx = 1; // PEARL_ESCAPE_REHEAL (only survival item in hotbar)
+		job.noteStep(0, 0, false, oSw, zH, zS, zG, aSwitch);
+		// Tick 1 & 3 holding Pearl -> USE_ITEM MUST be masked for BOTH 0 and 1!
+		job.noteStep(1, 1, false, oPrl, zH, zS, zG, aPearlWait);
+		job.noteStep(3, 1, false, oPrl, zH, zS, zG, aPearlThrow);
+		assertFalse(ActionSpace.unlocked(job.keyframeMask(candIdx, 0), ActionSpace.USE_ITEM), "Sword tick MUST NEVER supervise USE_ITEM");
+		assertTrue(ActionSpace.unlocked(job.keyframeMask(candIdx, 1), ActionSpace.USE_ITEM), "Pearl wait tick MUST supervise USE_ITEM=0");
+		assertTrue(ActionSpace.unlocked(job.keyframeMask(candIdx, 2), ActionSpace.USE_ITEM), "Pearl throw tick MUST supervise USE_ITEM=1");
+		while (!job.finished()) job.finishTrial(job.currentCandidate() == MoveSearch.Candidate.PEARL_ESCAPE_REHEAL ? 5f : 0f, false, false);
+		assertTrue(ms.commitSearch(job));
+		assertEquals(1L, ms.targetsFound());
+		assertEquals(3, ms.smpTargetCount());
 	}
 
 	@Test

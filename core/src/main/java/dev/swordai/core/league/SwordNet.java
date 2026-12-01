@@ -493,11 +493,22 @@ public final class SwordNet {
 		}
 	}
 
-	/** True for pure SMP tactical/item/terrain modules (updated safely during SMP MoveSearch without disturbing 52-0 Pure Sword CNN/trunk/heads). */
+	/** True for pure SMP tactical/item/terrain modules (used for Net2Net Adam warmup birth). */
 	public static boolean isSmpModuleParam(String name) {
 		return name.startsWith("slot.") || name.startsWith("kit.")
 				|| name.startsWith("terr.") || name.startsWith("tac.")
 				|| name.startsWith("ar.use.") || name.startsWith("use.");
+	}
+
+	/**
+	 * Strict held-item-aware subset for SMP MoveSearch supervised updates: ONLY slot pointer
+	 * (excluding hold/useHold hysteresis) + {@code tac.heads.w} (which reads exact held-item one-hot
+	 * {@code tacIn[24..28]}). Excludes held-item-blind {@code kit.*}, {@code ar.use.*}, {@code use.*},
+	 * and {@code tac.heads.b} so active-item USE=1/ATTACK=1 NEVER leaks onto Sword+Shield!
+	 */
+	public static boolean isSmpSearchParam(String name) {
+		return (name.startsWith("slot.") && !name.equals("slot.hold.b") && !name.equals("slot.useHold.b"))
+				|| name.equals("tac.heads.w");
 	}
 
 	/** Marks all newly added SMP/MoE/Slot/Terrain parameters as born at {@code adamStep} after Net2Net surgery. */

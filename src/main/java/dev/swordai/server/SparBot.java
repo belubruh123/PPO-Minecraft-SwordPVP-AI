@@ -30,6 +30,7 @@ public final class SparBot {
 	private int sinceHitDealt = 100, sinceHitTaken = 100, ownCombo, critChain;
 	private int shieldHoldTicks, forcedShieldTicks, gapRetreatTicks, epTicks, potSplashTicks, potSplashSlot = -1;
 	private int pearlTicks, pearlMode, webTicks; // pearlMode: 1 = escape away, 2 = chase healing opponent
+	private boolean shieldTank;
 	private final float[] rays = new float[3];
 
 	public void setInverseDynamics(InverseDynamics idm) { this.idmRec.idm = idm; }
@@ -45,6 +46,7 @@ public final class SparBot {
 		this.shieldHoldTicks = 0; this.forcedShieldTicks = 0; this.gapRetreatTicks = 0;
 		this.epTicks = 0; this.potSplashTicks = 0; this.potSplashSlot = -1;
 		this.pearlTicks = 0; this.pearlMode = 0; this.webTicks = 0;
+		this.shieldTank = rng.nextFloat() < 0.40f;
 		this.idmRec.reset();
 	}
 
@@ -251,11 +253,14 @@ public final class SparBot {
 			strafeTimer = 8 + rng.nextInt(20);
 		}
 
-		// SMP Axe-break / Shield-block mindgames when SMP kit is active
+		// SMP Axe-break / Shield-block mindgames when SMP kit is active (40% Shield-Tank holds 18-35t shields so Axe breaks are mandatory!)
 		if (smpKit && forcedShieldTicks <= 0 && action[ActionSpace.OFFHAND_SWAP] == 0 && action[ActionSpace.HOTBAR_SLOT] == 0) {
 			if (oppBlocking && axeSlot >= 0 && dist < 4.5f) {
 				shieldHoldTicks = 0;
 				if (selSlot != axeSlot) action[ActionSpace.HOTBAR_SLOT] = axeSlot + 1;
+			} else if (shieldReady && shieldHoldTicks <= 0 && !oppBlocking
+					&& shieldTank && dist < 4.2f && (oppAir || charge < 0.80f || sinceHitDealt <= 10 || rng.nextFloat() < 0.25f)) {
+				shieldHoldTicks = 18 + rng.nextInt(18);
 			} else if (shieldReady && shieldHoldTicks <= 0 && dist < 3.6f && !oppBlocking
 					&& ((oppAir && opp.fallDistance > 0.0 && charge < 0.85f) || (charge < 0.50f && rng.nextFloat() < 0.14f))) {
 				shieldHoldTicks = 7 + rng.nextInt(6);
