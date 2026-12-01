@@ -18,9 +18,12 @@ public final class BodyState {
 	public float oppVelRight, oppVelUp, oppVelForward;
 	public int hitsDealtRow, exchangeOwnHits, exchangeOppHits, critChain;
 
-	// SMP human-observable item, shield, and Phase-2 GUI cursor state
+	// SMP human-observable item, shield, spatial ray, HUD food/absorption, and Phase-2 GUI cursor state
 	public boolean ownUsingItem, ownHeldSword = true, ownHeldAxe;
 	public float ownUseTicks, ownShieldCooldown;
+	public float ownWorldDx, ownWorldDz;
+	public float rayCenter = 1f, rayLeft = 1f, rayRight = 1f;
+	public float hunger = 1f, saturation = 0.25f, absorption;
 	public boolean oppHeldSword = true, oppHeldAxe, oppUsingItem;
 	public float oppUseTicks, oppShieldDisabled;
 	public boolean invOpen;
@@ -42,6 +45,8 @@ public final class BodyState {
 	}
 
 	public void setMotion(double dx, double dy, double dz) {
+		ownWorldDx = (float) dx;
+		ownWorldDz = (float) dz;
 		ViewGeometry.toYawFrame(dx, dy, dz, yaw, view);
 		velRight = view[0]; velUp = view[1]; velForward = view[2];
 	}
@@ -112,6 +117,9 @@ public final class BodyState {
 		styleAway = styleEdge = 0f;
 		styleDist = 0.5f;
 		ownUsingItem = false; ownUseTicks = 0f; ownShieldCooldown = 0f;
+		ownWorldDx = 0f; ownWorldDz = 0f;
+		rayCenter = rayLeft = rayRight = 1f;
+		hunger = 1f; saturation = 0.25f; absorption = 0f;
 		ownHeldSword = true; ownHeldAxe = false;
 		oppHeldSword = true; oppHeldAxe = false; oppUsingItem = false;
 		oppUseTicks = 0f; oppShieldDisabled = 0f;
@@ -181,6 +189,12 @@ public final class BodyState {
 		ObsBuilder.writeScalar(v, ObsSpec.SC_INV_OPEN, invOpen ? 1f : 0f);
 		ObsBuilder.writeScalar(v, ObsSpec.SC_CURSOR_X, cursorX);
 		ObsBuilder.writeScalar(v, ObsSpec.SC_CURSOR_Y, cursorY);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_RAY_CENTER, rayCenter);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_RAY_LEFT, rayLeft);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_RAY_RIGHT, rayRight);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_HUNGER, hunger);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_SATURATION, saturation);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_ABSORPTION, absorption);
 
 		if (enemyVisible) {
 			ObsBuilder.writeScalar(v, ObsSpec.SC_REL_VEL_FORWARD, (oppVelForward - velForward) * VELOCITY_SCALE);

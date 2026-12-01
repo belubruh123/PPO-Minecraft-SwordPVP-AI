@@ -53,9 +53,14 @@ public final class ObsSpec {
 	public static final int SC_OWN_HELD_SWORD = 41, SC_OWN_HELD_AXE = 42;
 	public static final int SC_OPP_HELD_SWORD = 43, SC_OPP_HELD_AXE = 44, SC_OPP_USING = 45, SC_OPP_USE_TICKS = 46, SC_OPP_SHIELD_DISABLED = 47;
 	public static final int SC_INV_OPEN = 48, SC_CURSOR_X = 49, SC_CURSOR_Y = 50;
+	// Stage 7 human-pure Visual Odometry Compass, 3 forward space-clearance rays (/32b), and Food/Hunger/Absorption HUD scalars
+	public static final int SC_MEM_SIN_YAW = 51, SC_MEM_COS_YAW = 52, SC_MEM_DIST = 53, SC_MEM_AGE = 54;
+	public static final int SC_RAY_CENTER = 55, SC_RAY_LEFT = 56, SC_RAY_RIGHT = 57;
+	public static final int SC_HUNGER = 58, SC_SATURATION = 59, SC_ABSORPTION = 60;
 	public static final int LEGACY_SCALARS = 38;
-	public static final int SCALARS = 51;
-	public static final int[] SCALARS_BEFORE = {16, 21, 23, 25, 26, 27, 30, 38};
+	public static final int STAGE6_SCALARS = 51;
+	public static final int SCALARS = 61;
+	public static final int[] SCALARS_BEFORE = {16, 21, 23, 25, 26, 27, 30, 38, 51};
 
 	public static final int VEC_STATS = 0;
 	public static final int VEC_SCALARS = VEC_STATS + STATS * STAT_FRAMES;
@@ -66,6 +71,10 @@ public final class ObsSpec {
 	public static final int LEGACY_VEC_LAST_ACTION = VEC_SCALARS + LEGACY_SCALARS;
 	public static final int LEGACY_VEC_HEAD_MASK = LEGACY_VEC_LAST_ACTION + ActionSpace.LEGACY_TOTAL_LOGITS;
 	public static final int LEGACY_VEC = LEGACY_VEC_HEAD_MASK + ActionSpace.LEGACY_HEADS;
+
+	public static final int STAGE6_VEC_LAST_ACTION = VEC_SCALARS + STAGE6_SCALARS;
+	public static final int STAGE6_VEC_HEAD_MASK = STAGE6_VEC_LAST_ACTION + ActionSpace.TOTAL_LOGITS;
+	public static final int STAGE6_VEC = STAGE6_VEC_HEAD_MASK + ActionSpace.HEADS;
 
 	// Privileged critic inputs (training only)
 	public static final int PV_YAW_ERR = 0, PV_PITCH_ERR = 1, PV_REACH_DIST = 2;

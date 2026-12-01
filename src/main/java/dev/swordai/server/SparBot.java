@@ -29,6 +29,8 @@ public final class SparBot {
 	private int strafeDir = 1, strafeTimer;
 	private int sinceHitDealt = 100, sinceHitTaken = 100, ownCombo, critChain;
 	private int shieldHoldTicks, gapRetreatTicks, epTicks, potSplashTicks, potSplashSlot = -1;
+	private int pearlTicks, pearlMode, webTicks; // pearlMode: 1 = escape away, 2 = chase healing opponent
+	private final float[] rays = new float[3];
 
 	public void setInverseDynamics(InverseDynamics idm) { this.idmRec.idm = idm; }
 
@@ -42,6 +44,7 @@ public final class SparBot {
 		this.ownCombo = 0; this.critChain = 0;
 		this.shieldHoldTicks = 0; this.gapRetreatTicks = 0;
 		this.epTicks = 0; this.potSplashTicks = 0; this.potSplashSlot = -1;
+		this.pearlTicks = 0; this.pearlMode = 0; this.webTicks = 0;
 		this.idmRec.reset();
 	}
 
@@ -67,23 +70,110 @@ public final class SparBot {
 
 		int swordSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_SWORD);
 		int axeSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_AXE);
-		int gapSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_GAP);
+		int gapSlot = InventoryObs.findGapOnlySlot(bot);
+		int foodSlot = InventoryObs.findFoodSlot(bot);
 		int healPotSlot = InventoryObs.findHealPotSlot(bot);
 		int speedPotSlot = InventoryObs.findSpeedPotSlot(bot);
+		int pearlSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_PEARL);
+		int webSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_WEB);
+		int totemSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_TOTEM);
 		int shieldHotbar = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_SHIELD);
 		boolean hasOffhandShield = InventoryObs.isShield(bot.getOffhandItem());
+		boolean hasOffhandTotem = InventoryObs.isTotem(bot.getOffhandItem());
 		boolean shieldReady = hasOffhandShield && InventoryObs.hasShieldReady(bot);
-		boolean smpKit = axeSlot >= 0 || gapSlot >= 0 || healPotSlot >= 0 || speedPotSlot >= 0 || hasOffhandShield || shieldHotbar >= 0;
+		boolean pearlReady = pearlSlot >= 0 && !bot.getCooldowns().isOnCooldown(bot.getInventory().getItem(pearlSlot));
+		boolean smpKit = axeSlot >= 0 || gapSlot >= 0 || healPotSlot >= 0 || speedPotSlot >= 0
+				|| pearlSlot >= 0 || webSlot >= 0 || totemSlot >= 0 || hasOffhandShield || hasOffhandTotem || shieldHotbar >= 0;
 		int selSlot = bot.getInventory().getSelectedSlot();
 		float effHp = bot.getHealth() + bot.getAbsorptionAmount();
 
-		// If shield spawned in hotbar, swap it to offhand once at fight start (just like a human pressing F)
-		if (!hasOffhandShield && shieldHotbar >= 0) {
+		// Stage 7 Re-Totem: when critical low HP and holding Totem in hotbar (not offhand), press F to equip Totem!
+		if (smpKit && effHp <= 9f && !hasOffhandTotem && totemSlot >= 0 && !bot.isUsingItem()) {
+			if (selSlot != totemSlot) action[ActionSpace.HOTBAR_SLOT] = totemSlot + 1;
+			else action[ActionSpace.OFFHAND_SWAP] = 1;
+		}
+		// If shield spawned in hotbar (and not holding Totem offhand), swap shield to offhand once at fight start
+		else if (!hasOffhandShield && !hasOffhandTotem && shieldHotbar >= 0) {
 			if (selSlot != shieldHotbar) {
 				action[ActionSpace.HOTBAR_SLOT] = shieldHotbar + 1;
 			} else {
 				action[ActionSpace.OFFHAND_SWAP] = 1;
 			}
+		}
+
+		// Stage 7 Ruthless Pearl-Chase & Pearl-Escape:
+		// 1. If opponent tries to greedily eat/heal far away (dist > 7.5), Pearl AT them to punish & interrupt!
+		// 2. If critical low HP (effHp <= 8.5) and clear space behind, turn 180 deg and Pearl away to reheal!
+		if (smpKit && pearlTicks == 0 && webTicks == 0 && potSplashTicks == 0 && !bot.isUsingItem() && pearlReady && action[ActionSpace.OFFHAND_SWAP] == 0) {
+			if (opp.isUsingItem() && !InventoryObs.isShield(opp.getUseItem()) && dist > 7.5f && dist < 24f && effHp >= 11f && rng.nextFloat() < 0.25f) {
+				pearlTicks = 8; pearlMode = 2; // chase greedy healer!
+			} else if (effHp <= 8.5f && sinceHitTaken <= 10 && dist < 8f && rng.nextFloat() < 0.45f) {
+				pearlTicks = 12; pearlMode = 1; // escape & reheal!
+			}
+		}
+		if (pearlTicks > 0) {
+			pearlTicks--;
+			if (pearlSlot >= 0 && pearlReady) {
+				action[ActionSpace.HOTBAR_SLOT] = pearlSlot + 1;
+				if (pearlMode == 2) {
+					// Chase pearl aimed straight above opponent
+					action[ActionSpace.YAW] = InverseDynamics.nearestBin(yawErr, ActionSpace.YAW_BINS);
+					action[ActionSpace.PITCH] = InverseDynamics.nearestBin(-14f - bot.getXRot(), ActionSpace.PITCH_BINS);
+					action[ActionSpace.FORWARD] = 1; action[ActionSpace.SPRINT] = 1;
+					if (selSlot == pearlSlot && Math.abs(yawErr) < 12f && bot.getXRot() <= -6f) {
+						action[ActionSpace.USE_ITEM] = 1; pearlTicks = 0;
+					}
+				} else {
+					// Escape pearl 180 deg away if forward ray is open (>= 8 blocks)
+					float awayYawErr = ViewGeometry.wrapDegrees(ViewGeometry.yawTo(-dx, -dz) - bot.getYRot());
+					action[ActionSpace.YAW] = InverseDynamics.nearestBin(awayYawErr, ActionSpace.YAW_BINS);
+					action[ActionSpace.PITCH] = InverseDynamics.nearestBin(-20f - bot.getXRot(), ActionSpace.PITCH_BINS);
+					action[ActionSpace.FORWARD] = Math.abs(awayYawErr) < 60f ? 1 : 2;
+					action[ActionSpace.SPRINT] = Math.abs(awayYawErr) < 60f ? 1 : 0;
+					InventoryObs.fillForwardRays(bot, rays);
+					if (selSlot == pearlSlot && Math.abs(awayYawErr) < 28f && bot.getXRot() <= -10f && rays[0] >= 0.25f) {
+						action[ActionSpace.USE_ITEM] = 1; pearlTicks = 0; gapRetreatTicks = 44;
+					}
+				}
+				motor.step(ActionSpace.yawDegrees(action), ActionSpace.pitchDegrees(action));
+				body.act(bot, opp, action, motor.yawRate(), motor.pitchRate());
+				return;
+			}
+			pearlTicks = 0; pearlMode = 0;
+		}
+
+		// Stage 7 Cobweb trap before Gap retreat when low HP & opponent is rushing close!
+		if (smpKit && webTicks == 0 && gapRetreatTicks == 0 && potSplashTicks == 0 && !bot.isUsingItem()
+				&& webSlot >= 0 && effHp <= 11.5f && dist < 4.2f && sinceHitTaken <= 8 && rng.nextFloat() < 0.40f) {
+			webTicks = 7;
+		}
+		if (webTicks > 0) {
+			webTicks--;
+			if (webSlot >= 0 && InventoryObs.isWeb(bot.getInventory().getItem(webSlot))) {
+				action[ActionSpace.YAW] = InverseDynamics.nearestBin(yawErr, ActionSpace.YAW_BINS);
+				action[ActionSpace.PITCH] = InverseDynamics.nearestBin(42f - bot.getXRot(), ActionSpace.PITCH_BINS);
+				action[ActionSpace.FORWARD] = 2;
+				action[ActionSpace.HOTBAR_SLOT] = webSlot + 1;
+				if (selSlot == webSlot && bot.getXRot() >= 25f) {
+					action[ActionSpace.USE_ITEM] = 1; webTicks = 0; gapRetreatTicks = 48;
+				}
+				motor.step(ActionSpace.yawDegrees(action), ActionSpace.pitchDegrees(action));
+				body.act(bot, opp, action, motor.yawRate(), motor.pitchRate());
+				return;
+			}
+			webTicks = 0;
+		}
+
+		// Natural-regen food eating when hungry & safe distance
+		if (smpKit && foodSlot >= 0 && bot.getFoodData().getFoodLevel() <= 15 && dist > 5.5f && gapRetreatTicks == 0 && potSplashTicks == 0) {
+			action[ActionSpace.YAW] = InverseDynamics.nearestBin(yawErr, ActionSpace.YAW_BINS);
+			action[ActionSpace.PITCH] = InverseDynamics.nearestBin(pitchErr, ActionSpace.PITCH_BINS);
+			action[ActionSpace.FORWARD] = 2;
+			action[ActionSpace.HOTBAR_SLOT] = foodSlot + 1;
+			if (selSlot == foodSlot) action[ActionSpace.USE_ITEM] = 1;
+			motor.step(ActionSpace.yawDegrees(action), ActionSpace.pitchDegrees(action));
+			body.act(bot, opp, action, motor.yawRate(), motor.pitchRate());
+			return;
 		}
 
 		// SMP Splash Potions: splash Swiftness at fight start and splash Instant Health II at feet when low HP!

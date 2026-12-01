@@ -153,9 +153,9 @@ public final class LeagueLearner {
 			in.readInt(); // format
 			int savedVec = in.readInt(), savedPriv = in.readInt(), savedGru = in.readInt(), savedLogits = in.readInt();
 			totalSteps = in.readLong(); updates = in.readLong(); ppo.lr = in.readFloat();
-			boolean didSurgery = readActorParams(in, actor, savedVec, savedGru, savedLogits);
+			boolean upgradedFromSwordOnly = readActorParams(in, actor, savedVec, savedGru, savedLogits);
 			readCriticParams(in, critic, savedVec, savedPriv, savedGru);
-			if (didSurgery) {
+			if (upgradedFromSwordOnly) {
 				actor.initNeutralSmpBiases();
 				actor.markSmpBorn(actor.params.adamSteps);
 			}
@@ -183,8 +183,8 @@ public final class LeagueLearner {
 			in.readInt();
 			int savedVec = in.readInt(); in.readInt(); int savedGru = in.readInt(); int savedLogits = in.readInt();
 			in.readLong(); in.readLong(); in.readFloat();
-			boolean didSurgery = readActorParams(in, net, savedVec, savedGru, savedLogits);
-			if (didSurgery) net.initNeutralSmpBiases();
+			boolean upgradedFromSwordOnly = readActorParams(in, net, savedVec, savedGru, savedLogits);
+			if (upgradedFromSwordOnly) net.initNeutralSmpBiases();
 		}
 		net.params.dropOptimizerState();
 		return net;
@@ -225,12 +225,14 @@ public final class LeagueLearner {
 	}
 
 	/**
-	 * Exact OpenAI-Five / Net2Net function-preserving weight surgery from Stage 5 Sword checkpoints
-	 * ({@code vec=115, gru=128, logits=38}) into the SMP Generalist network ({@code vec=148, gru=256, logits=54}).
+	 * Exact OpenAI-Five / Net2Net function-preserving weight surgery from BOTH Stage 5 Sword checkpoints
+	 * ({@code vec=115, gru=128, logits=38}) AND Stage 6 SMP checkpoints ({@code vec=148, gru=256, logits=54})
+	 * into the Stage 7 SMP Generalist network ({@code vec=158, gru=256, logits=54, ptrTac1=24x32, tacHeads, slot.useHold.b}).
+	 * Returns true ONLY when upgrading from legacy Sword-only ({@code savedLogits < TOTAL_LOGITS}) so neutral SMP biases are seeded once.
 	 */
 	private static boolean readActorParams(DataInputStream in, SwordNet actor, int savedVec, int savedGru, int savedLogits) throws IOException {
 		Map<String, float[][]> loaded = readParamMap(in, actor.params);
-		boolean surgery = (savedVec != ObsSpec.VEC || savedGru != ObsMemory.GRU_HIDDEN || savedLogits != ActionSpace.TOTAL_LOGITS);
+		boolean fromSwordOnly = savedLogits < ActionSpace.TOTAL_LOGITS;
 		float[][] oldPtrQ = loaded.get("slot.ptrQ.w");
 		boolean ptrReset = oldPtrQ != null && (oldPtrQ[0].length != SwordNet.PTR_IN * SlotEncoder.SLOT_DIM
 				|| !loaded.containsKey("slot.hold.b") || !loaded.containsKey("slot.ptrTac2.w"));
@@ -243,7 +245,11 @@ public final class LeagueLearner {
 				continue;
 			}
 			float[][] a = loaded.get(p.name);
-			if (a == null) continue;
+			if (a == null) {
+				// Newly added Stage 7 parameter (e.g. slot.useHold.b, tac.heads.*): mark bornAt for clean Adam bias-correction!
+				p.bornAt = actor.params.adamSteps;
+				continue;
+			}
 			float[] sw = a[0], sm = a[1], sv = a[2];
 			if (sw.length == p.w.length) {
 				System.arraycopy(sw, 0, p.w, 0, p.w.length);
@@ -251,18 +257,30 @@ public final class LeagueLearner {
 				System.arraycopy(sv, 0, p.v, 0, p.v.length);
 				continue;
 			}
-			// 1. Vec input layers (vec.dense.w, vec.wide.w): map [stats(32), oldScalars(38), oldLastAct(38), oldMask(7)] -> new 148 layout
+			// 1a. Vec input layers from Stage 5 Sword (115 -> 158)
 			if ((p.name.equals("vec.dense.w") || p.name.equals("vec.wide.w")) && savedVec == ObsSpec.LEGACY_VEC) {
 				int cols = p.w.length / ObsSpec.VEC;
 				if (sw.length == savedVec * cols) {
 					zeroParam(p);
-					// stats(32) + old scalars(38) -> [0 .. 70)
 					copyRows(sw, sm, sv, p, 0, 0, ObsSpec.VEC_SCALARS + ObsSpec.LEGACY_SCALARS, cols);
-					// old lastAction(38) -> [VEC_LAST_ACTION .. VEC_LAST_ACTION+38)
 					copyRows(sw, sm, sv, p, ObsSpec.LEGACY_VEC_LAST_ACTION, ObsSpec.VEC_LAST_ACTION, ActionSpace.LEGACY_TOTAL_LOGITS, cols);
-					// old headMask(7) -> [VEC_HEAD_MASK .. VEC_HEAD_MASK+7)
 					copyRows(sw, sm, sv, p, ObsSpec.LEGACY_VEC_HEAD_MASK, ObsSpec.VEC_HEAD_MASK, ActionSpace.LEGACY_HEADS, cols);
 				}
+			}
+			// 1b. Vec input layers from Stage 6 SMP (148 -> 158): copy stats+51 scalars, zero 10 new Stage 7 scalars, shift lastAction(54) + headMask(11)!
+			else if ((p.name.equals("vec.dense.w") || p.name.equals("vec.wide.w")) && savedVec == ObsSpec.STAGE6_VEC) {
+				int cols = p.w.length / ObsSpec.VEC;
+				if (sw.length == savedVec * cols) {
+					zeroParam(p);
+					copyRows(sw, sm, sv, p, 0, 0, ObsSpec.VEC_SCALARS + ObsSpec.STAGE6_SCALARS, cols);
+					copyRows(sw, sm, sv, p, ObsSpec.STAGE6_VEC_LAST_ACTION, ObsSpec.VEC_LAST_ACTION, ActionSpace.TOTAL_LOGITS, cols);
+					copyRows(sw, sm, sv, p, ObsSpec.STAGE6_VEC_HEAD_MASK, ObsSpec.VEC_HEAD_MASK, ActionSpace.HEADS, cols);
+				}
+			}
+			// 1c. Tactical pointer MLP widening from Stage 6 (16 -> 24 cues): preserve rows 0..15, zero new rows 16..23!
+			else if (p.name.equals("slot.ptrTac1.w") && sw.length == SlotEncoder.STAGE6_TAC_DIM * SlotEncoder.SLOT_DIM) {
+				zeroParam(p);
+				copyRows(sw, sm, sv, p, 0, 0, SlotEncoder.STAGE6_TAC_DIM, SlotEncoder.SLOT_DIM);
 			}
 			// 2. GRU 128 -> 256 block-preserving surgery (old units 0..127 keep exact dynamics; new units 128..255 decoupled at tick 0)
 			else if (p.name.equals("gru.in.w") && savedGru < newH && sw.length == SwordNet.CAT * 3 * savedGru) {
@@ -342,14 +360,15 @@ public final class LeagueLearner {
 				copyRows(sw, sm, sv, p, 0, 0, SwordNet.LEGACY_AR_ATTACK, 2);
 			}
 		}
-		return surgery;
+		return fromSwordOnly;
 	}
 
 	private static void readCriticParams(DataInputStream in, SwordCritic critic, int savedVec, int savedPriv, int savedGru) throws IOException {
 		Map<String, float[][]> loaded = readParamMap(in, critic.params);
-		boolean exact = (savedVec == ObsSpec.VEC && savedPriv == ObsSpec.PRIV && savedGru == ObsMemory.GRU_HIDDEN);
+		boolean exact = (savedVec == ObsSpec.VEC && savedPriv == ObsSpec.PRIV && savedGru == ObsMemory.GRU_HIDDEN
+				&& loaded.containsKey("critic.hl.out.w"));
 		if (!exact) {
-			// OpenAI Five surgery protocol: when critic architecture widens (256 -> 384 + kit + terrain), keep fresh critic & warm up with high prior KL.
+			// OpenAI Five surgery protocol: when critic input/HL-Gauss head changes, keep fresh 51-bin HL-Gauss critic & warm up with high prior KL.
 			critic.params.adamSteps = 0;
 			return;
 		}

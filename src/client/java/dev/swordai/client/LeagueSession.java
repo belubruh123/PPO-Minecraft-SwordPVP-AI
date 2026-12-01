@@ -27,7 +27,7 @@ import java.util.*;
 final class LeagueSession implements AgentSession {
 	enum Mode { TRAIN, CHECK }
 
-	private static final int ROLLOUT = 4096, SWORD_MAX_EP_TICKS = 600, SMP_MAX_EP_TICKS = 1100, SETTLE = 4, SEARCH_EVERY = 25;
+	private static final int ROLLOUT = 4096, SWORD_MAX_EP_TICKS = 600, SMP_MAX_EP_TICKS = 1100, SMP_FULL_MAX_EP_TICKS = 1500, SETTLE = 4, SEARCH_EVERY = 25;
 	private static final int SNAP_EVERY = 8, STAGE5_SNAP_EVERY = 25, DUEL_SYNC_EVERY = 200, MILESTONE_EVERY = 300, PRIOR_REFRESH_EVERY = 400, MAX_MILESTONES = 24;
 	private static final float PRIOR_KL = 0.02f, STAGE4_PRIOR_KL = 0.015f, HUMAN_STYLE_KL = 0.12f;
 
@@ -66,10 +66,12 @@ final class LeagueSession implements AgentSession {
 	private int ownCombo, oppCombo, critChain, ownSwingsSeen = OwnSwing.count();
 	private int statClose, statOnBody, statClicks, statLowChg, statWhiffs, statSwings;
 	private int statSmpTicks, statSlotSw, statSwapPanic, statShieldTicks, statUseFlips, statUseRuns, statUseRunTicks, statShieldBlocks, statAxeBreaks, statGapsEaten, statPotsUsed;
+	private int statPearls, statBadPearls, statWebs, statTotemPops, statBadTurns;
 	private final int[] chkClose = new int[2], chkOnBody = new int[2], chkClicks = new int[2], chkLowChg = new int[2], chkWhiffs = new int[2];
 	private final int[] chkSmpTicks = new int[2], chkSlotSw = new int[2], chkSwapPanic = new int[2], chkShieldTicks = new int[2];
 	private final int[] chkUseFlips = new int[2], chkUseRuns = new int[2], chkUseRunTicks = new int[2], chkShieldBlocks = new int[2], chkAxeBreaks = new int[2], chkGapsEaten = new int[2], chkPotsUsed = new int[2];
-	private int lastSwapTick = -100, useRunLen, prevPotions, searchStartPots;
+	private final int[] chkPearls = new int[2], chkBadPearls = new int[2], chkWebs = new int[2], chkTotemPops = new int[2], chkBadTurns = new int[2];
+	private int lastSwapTick = -100, useRunLen, prevPotions, prevPearls, prevWebs, prevTotems, searchStartPots, searchStartPearls, searchStartWebs;
 	private float searchStartMyHp, searchStartBotHp, prevPhi, epDealt, epTaken, turnYaw, turnPitch, prevAbsorption, prevBotShieldCd;
 	private float emaAim = 0.88f, emaLow = 0.05f, emaWhf = 0.05f, emaSwWr = 0.50f, emaSmpWr = 0.50f;
 	private boolean checkSideB, stopped, arenaRequested, resetPending, waitingPutBack, hasPrev, actedThisTick, clicked, usingItem, prevUseItem, clickResolved, humansBuiltWithIdm;
@@ -144,7 +146,29 @@ final class LeagueSession implements AgentSession {
 			try { idm.load(SwordFiles.idmCheckpoint()); } catch (IOException ignored) {}
 			humans.loadDirectory(SwordFiles.realFightsDir()); humans.buildFromRealRounds(idm, 42L);
 			List<CheckOpp> pool = new ArrayList<>();
-			if (stage >= 6) {
+			if (stage >= 7) {
+				// Stage 7 3-way honest check (16 slots): Pure Sword (6) + SMP Phase 1 (4) + SMP Full w/ Pearls/Webs/Totems/Food (6)
+				for (int i = 0; i < 2; i++) pool.add(new CheckOpp("sword-baseline", null, null, netB, EpisodePlan.KitMode.SWORD_ONLY, false));
+				if (swordMasterAnchor != null) {
+					for (int i = 0; i < 2; i++) pool.add(new CheckOpp("sword-master", null, null, swordMasterAnchor, EpisodePlan.KitMode.SWORD_ONLY, false));
+				}
+				var hps = humans.opponents();
+				if (!hps.isEmpty()) {
+					var h = hps.get(0);
+					String c = h.name.toLowerCase(Locale.ROOT).replaceAll("[^a-z]+", "-").replaceAll("^-|-$", "");
+					pool.add(new CheckOpp("sword-human-" + (c.isEmpty() ? "real" : c), null, h, null, EpisodePlan.KitMode.SWORD_ONLY, false));
+				}
+				pool.add(new CheckOpp("sword-crit-spammer", League.SparStyle.CRIT_SPAMMER, null, null, EpisodePlan.KitMode.SWORD_ONLY, false));
+
+				for (int i = 0; i < 2; i++) pool.add(new CheckOpp("smp-baseline", null, null, netB, EpisodePlan.KitMode.SMP_PHASE1, i == 1));
+				pool.add(new CheckOpp("smp-crit-spammer", League.SparStyle.CRIT_SPAMMER, null, null, EpisodePlan.KitMode.SMP_PHASE1, false));
+				pool.add(new CheckOpp("smp-mixer", League.SparStyle.MIXER, null, null, EpisodePlan.KitMode.SMP_PHASE1, true));
+
+				for (int i = 0; i < 3; i++) pool.add(new CheckOpp("full-baseline", null, null, netB, EpisodePlan.KitMode.SMP_FULL, i % 2 == 1));
+				pool.add(new CheckOpp("full-crit-spammer", League.SparStyle.CRIT_SPAMMER, null, null, EpisodePlan.KitMode.SMP_FULL, false));
+				pool.add(new CheckOpp("full-combo-player", League.SparStyle.COMBO_PLAYER, null, null, EpisodePlan.KitMode.SMP_FULL, true));
+				pool.add(new CheckOpp("full-mixer", League.SparStyle.MIXER, null, null, EpisodePlan.KitMode.SMP_FULL, true));
+			} else if (stage >= 6) {
 				// Dual-kit honest check: 50% Pure Sword (random slot, verifying zero regression vs sword-master) + 50% SMP Phase 1 (random slots + terraces)
 				for (int i = 0; i < 2; i++) pool.add(new CheckOpp("sword-baseline", null, null, netB, EpisodePlan.KitMode.SWORD_ONLY, false));
 				if (swordMasterAnchor != null) {
@@ -318,19 +342,46 @@ final class LeagueSession implements AgentSession {
 			statPotsUsed += used; if (mode == Mode.CHECK) chkPotsUsed[si] += used;
 		}
 		prevPotions = potsNow;
+		observer.fillGeometry(facts, me, bot);
+		int pearlsNow = InventoryObs.countPearls(me);
+		if (purePolicy && epTicks > 0 && prevPearls > pearlsNow) {
+			int thrown = prevPearls - pearlsNow;
+			statPearls += thrown; if (mode == Mode.CHECK) chkPearls[si] += thrown;
+			// Anti-WTF Pearl Guard: flag throwing a Pearl straight at enemy (< 60 deg) or into a nearby wall (< 6 blocks)!
+			if (Math.abs(facts.yawErrDeg) < 60f || observer.body().rayCenter < 0.18f) {
+				statBadPearls += thrown; if (mode == Mode.CHECK) chkBadPearls[si] += thrown;
+			}
+		}
+		prevPearls = pearlsNow;
+		int websNow = InventoryObs.countWebs(me);
+		if (purePolicy && epTicks > 0 && prevWebs > websNow) {
+			int placed = prevWebs - websNow;
+			statWebs += placed; if (mode == Mode.CHECK) chkWebs[si] += placed;
+		}
+		prevWebs = websNow;
+		int totemsNow = InventoryObs.countTotems(me);
+		if (purePolicy && epTicks > 0 && prevTotems > totemsNow) {
+			int popped = prevTotems - totemsNow;
+			statTotemPops += popped; if (mode == Mode.CHECK) chkTotemPops[si] += popped;
+		}
+		prevTotems = totemsNow;
 		float botCdNow = truth.botShieldCd();
 		if (botCdNow > prevBotShieldCd + 0.5f) {
 			observer.body().noteOpponentShieldBroken();
 			if (purePolicy) { statAxeBreaks++; if (mode == Mode.CHECK) chkAxeBreaks[si]++; }
 		}
 		prevBotShieldCd = botCdNow;
-		if (purePolicy && currentKit == EpisodePlan.KitMode.SMP_PHASE1) {
+		if (purePolicy && isSmpKit()) {
 			statSmpTicks++; if (mode == Mode.CHECK) chkSmpTicks[si]++;
 			if (me.isBlocking() || (me.isUsingItem() && InventoryObs.isShield(me.getUseItem()))) {
 				statShieldTicks++; if (mode == Mode.CHECK) chkShieldTicks[si]++;
 			}
+			// Anti-WTF Turn-Around Guard: flag turning > 120 deg away while healthy (>= 14 effHP) & in close melee (< 4.5 blocks)!
+			if (epTicks > 8 && !me.isUsingItem() && (me.getHealth() + me.getAbsorptionAmount()) >= 14f
+					&& facts.reachDist < 4.5f && Math.abs(facts.yawErrDeg) > 120f) {
+				statBadTurns++; if (mode == Mode.CHECK) chkBadTurns[si]++;
+			}
 		}
-		observer.fillGeometry(facts, me, bot);
 		observer.fillObs(obs, me, bot, truth, facts, hasPrev ? lastAction : null, ActionSpace.PHASE1_HEADS, clock, motor);
 
 		if (mode == Mode.CHECK) tickCheck(me, bot, truth, dNow, tNow, koD, koT);
@@ -339,8 +390,16 @@ final class LeagueSession implements AgentSession {
 		totalTicks++;
 	}
 
+	private boolean isSmpKit() {
+		return currentKit != EpisodePlan.KitMode.SWORD_ONLY;
+	}
+
 	private int maxEpTicks() {
-		return currentKit == EpisodePlan.KitMode.SMP_PHASE1 ? SMP_MAX_EP_TICKS : SWORD_MAX_EP_TICKS;
+		return switch (currentKit) {
+			case SMP_FULL -> SMP_FULL_MAX_EP_TICKS;
+			case SMP_PHASE1 -> SMP_MAX_EP_TICKS;
+			case SWORD_ONLY -> SWORD_MAX_EP_TICKS;
+		};
 	}
 
 	private void tickTrain(LocalPlayer me, Truth truth, boolean dNow, boolean tNow, boolean dCrit, boolean koD, boolean koT) {
@@ -355,14 +414,14 @@ final class LeagueSession implements AgentSession {
 		prevPhi = phi;
 		if (stage >= 5 && !done && epTicks > 8 && facts.reachDist < 6.0f && me.getHealth() > 3f && truth.botHealth() > 4f) {
 			MoveSearch.Kind k = detectMoment(me, dCrit, dNow, tNow, truth);
-			if (k != null) moveSearch.recordMoment(k, currentKit == EpisodePlan.KitMode.SMP_PHASE1,
+			if (k != null) moveSearch.recordMoment(k, isSmpKit(), currentKit == EpisodePlan.KitMode.SMP_FULL,
 					ArenaServer.sceneAt(truth.tick()), obs, learner.memory.hist, learner.memory.seen, learner.memory.hidden);
 		}
 		if (done) {
 			if (currentMatch != null) {
 				boolean won = koD || (!koT && epDealt > epTaken);
 				league.recordOutcome(currentMatch, won);
-				if (currentKit == EpisodePlan.KitMode.SMP_PHASE1) emaSmpWr += 0.05f * ((won ? 1f : 0f) - emaSmpWr);
+				if (isSmpKit()) emaSmpWr += 0.05f * ((won ? 1f : 0f) - emaSmpWr);
 				else emaSwWr += 0.05f * ((won ? 1f : 0f) - emaSwWr);
 				if (currentMatch.kind == League.OpponentKind.EXPLOITER && exploiter != null) {
 					exploiter.rounds++;
@@ -418,7 +477,12 @@ final class LeagueSession implements AgentSession {
 	private void tickSearch(LocalPlayer me, Truth truth, boolean koD, boolean koT) {
 		float myHpNow = me.getHealth() + me.getAbsorptionAmount();
 		float botHpNow = truth.botHealth();
-		if (searchTick == 0) { searchStartMyHp = myHpNow; searchStartBotHp = botHpNow; searchStartPots = InventoryObs.countPotions(me); }
+		if (searchTick == 0) {
+			searchStartMyHp = myHpNow; searchStartBotHp = botHpNow;
+			searchStartPots = InventoryObs.countPotions(me);
+			searchStartPearls = InventoryObs.countPearls(me);
+			searchStartWebs = InventoryObs.countWebs(me);
+		}
 		if (koD || koT || searchTick >= activeSearch.rolloutTicks()) {
 			float netHpGain = (myHpNow - searchStartMyHp) - (botHpNow - searchStartBotHp);
 			activeSearch.finishTrial(netHpGain, koD, koT);
@@ -434,16 +498,25 @@ final class LeagueSession implements AgentSession {
 			int curSlot = me.getInventory().getSelectedSlot();
 			int swSlot = InventoryObs.findHotbarSlot(me, ObsSpec.SF_SWORD);
 			int axSlot = InventoryObs.findHotbarSlot(me, ObsSpec.SF_AXE);
-			int gpSlot = InventoryObs.findHotbarSlot(me, ObsSpec.SF_GAP);
+			int gpSlot = InventoryObs.findGapOnlySlot(me);
+			if (gpSlot < 0) gpSlot = InventoryObs.findHotbarSlot(me, ObsSpec.SF_GAP);
 			int potSlot = InventoryObs.findHealPotSlot(me);
+			int prlSlot = InventoryObs.findHotbarSlot(me, ObsSpec.SF_PEARL);
+			int webSlot = InventoryObs.findHotbarSlot(me, ObsSpec.SF_WEB);
+			int ttmSlot = InventoryObs.findHotbarSlot(me, ObsSpec.SF_TOTEM);
+			boolean hasOffhandTotem = InventoryObs.isTotem(me.getOffhandItem());
 			boolean seenOppUsing = obs.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING] >= 0.5f;
 			boolean facingEnemy = Math.abs(facts.yawErrDeg) < 90f;
 			boolean gapDone = me.getAbsorptionAmount() >= 3.0f;
 			boolean potDone = InventoryObs.countPotions(me) < searchStartPots;
-			int awayYawBin = facts.reachDist < 6.0f
+			boolean pearlDone = InventoryObs.countPearls(me) < searchStartPearls;
+			boolean webDone = InventoryObs.countWebs(me) < searchStartWebs;
+			int awayYawBin = facts.reachDist < 10.0f
 					? InverseDynamics.nearestBin(ViewGeometry.wrapDegrees(facts.yawErrDeg + 180f), ActionSpace.YAW_BINS) : -1;
 			cand.apply(dec.action, searchTick, canHit, inReachAimed, critWindow, curSlot, swSlot, axSlot, gpSlot, potSlot,
-					InventoryObs.hasShieldReady(me), truth.botShieldUp(), seenOppUsing, facingEnemy, gapDone, potDone, me.getXRot(), awayYawBin);
+					prlSlot, webSlot, ttmSlot, InventoryObs.hasShieldReady(me), hasOffhandTotem,
+					truth.botShieldUp(), seenOppUsing, facingEnemy, gapDone, potDone, pearlDone, webDone,
+					me.getXRot(), awayYawBin, observer.body().rayCenter);
 			activeSearch.noteStep(searchTick, curSlot, potDone, obs, learner.lastHistIn(), learner.lastSeenIn(), learner.lastHiddenIn(), dec.action);
 		} else if (searchTick == 0) {
 			activeSearch.noteFirstStep(obs, learner.lastHistIn(), learner.lastSeenIn(), learner.lastHiddenIn(), dec.action);
@@ -492,7 +565,7 @@ final class LeagueSession implements AgentSession {
 		actedThisTick = true;
 		clicked = a[ActionSpace.ATTACK] == 1;
 		usingItem = a[ActionSpace.USE_ITEM] == 1 && !clicked;
-		if (purePolicy && currentKit == EpisodePlan.KitMode.SMP_PHASE1) {
+		if (purePolicy && isSmpKit()) {
 			if (usingItem && !prevUseItem) {
 				statUseFlips++; if (mode == Mode.CHECK) chkUseFlips[si]++;
 				useRunLen = 1;
@@ -531,14 +604,16 @@ final class LeagueSession implements AgentSession {
 
 	private void logCheckMechanics() {
 		SwordAi.LOGGER.info(String.format(Locale.ROOT,
-				"check mechanics @ pair %d | A: aim %.1f%% lowChg %.1f%% whiff %.1f%% (%d clicks) smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d) | B: aim %.1f%% lowChg %.1f%% whiff %.1f%% (%d clicks) smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d)",
+				"check mechanics @ pair %d | A: aim %.1f%% lowChg %.1f%% whiff %.1f%% (%d clicks) smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d prl=%d/%dbad wb=%d tm=%d bTrn=%d) | B: aim %.1f%% lowChg %.1f%% whiff %.1f%% (%d clicks) smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d prl=%d/%dbad wb=%d tm=%d bTrn=%d)",
 				checkPair,
 				100f * chkOnBody[0] / Math.max(1, chkClose[0]), 100f * chkLowChg[0] / Math.max(1, chkClicks[0]), 100f * chkWhiffs[0] / Math.max(1, chkClicks[0]), chkClicks[0],
 				chkSlotSw[0], chkSwapPanic[0], 100f * chkShieldTicks[0] / Math.max(1, chkSmpTicks[0]),
 				(float) chkUseRunTicks[0] / Math.max(1, chkUseRuns[0]), chkUseFlips[0], chkShieldBlocks[0], chkAxeBreaks[0], chkGapsEaten[0], chkPotsUsed[0],
+				chkPearls[0], chkBadPearls[0], chkWebs[0], chkTotemPops[0], chkBadTurns[0],
 				100f * chkOnBody[1] / Math.max(1, chkClose[1]), 100f * chkLowChg[1] / Math.max(1, chkClicks[1]), 100f * chkWhiffs[1] / Math.max(1, chkClicks[1]), chkClicks[1],
 				chkSlotSw[1], chkSwapPanic[1], 100f * chkShieldTicks[1] / Math.max(1, chkSmpTicks[1]),
-				(float) chkUseRunTicks[1] / Math.max(1, chkUseRuns[1]), chkUseFlips[1], chkShieldBlocks[1], chkAxeBreaks[1], chkGapsEaten[1], chkPotsUsed[1]));
+				(float) chkUseRunTicks[1] / Math.max(1, chkUseRuns[1]), chkUseFlips[1], chkShieldBlocks[1], chkAxeBreaks[1], chkGapsEaten[1], chkPotsUsed[1],
+				chkPearls[1], chkBadPearls[1], chkWebs[1], chkTotemPops[1], chkBadTurns[1]));
 	}
 
 	private void runUpdate(float bootstrap) {
@@ -591,7 +666,15 @@ final class LeagueSession implements AgentSession {
 				}
 			}
 		}
-		if (stage >= 5 && moveSearch.targetCount() >= 8) {
+		if (stage >= 7 && moveSearch.smpTargetCount() >= 4) {
+			// Stage 7 Surgical SMP-Module Search: updates ONLY slot.*/kit.*/terr.*/tac.*/ar.use.*/use.hold.b -> mathematically 0.000 Pure Sword drift!
+			boolean fresh = moveSearch.consumeFreshWins();
+			if (fresh || moveSearch.smpTargetCount() >= 16) {
+				int searchSteps = fresh ? 4 : 2;
+				float searchLr = fresh ? 8e-5f : 5e-5f;
+				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, searchSteps, searchLr, rng, true);
+			}
+		} else if (stage >= 5 && moveSearch.targetCount() >= 8) {
 			// In Stage 6 only take 2 gentle SMP-head supervised steps when a fresh search win arrived -> zero 250-epoch trunk memorization or Pure Sword drift!
 			if (stage < 6 || moveSearch.consumeFreshWins()) {
 				int searchSteps = stage >= 6 ? 2 : 1;
@@ -630,15 +713,17 @@ final class LeagueSession implements AgentSession {
 		float shPct = 100f * statShieldTicks / Math.max(1, statSmpTicks);
 		float shAvg = (float) statUseRunTicks / Math.max(1, statUseRuns);
 		SwordAi.LOGGER.info(String.format(Locale.ROOT,
-				"league update %d (stage %d), %d steps (%.0f/s): pol %.4f val %.4f kl %.4f ent %.3f pKl %.3f ev %.2f lr %.1e aim %.0f%% low %.1f%% whf %.1f%% gru|w| %.2f moe [%d/%d/%d/%d%%] smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d) kitWr(sw=%.0f%% smp=%.0f%%) search %d/%d(%s ce %.2f) | %s",
+				"league update %d (stage %d), %d steps (%.0f/s): pol %.4f val %.4f kl %.4f ent %.3f pKl %.3f ev %.2f lr %.1e aim %.0f%% low %.1f%% whf %.1f%% gru|w| %.2f moe [%d/%d/%d/%d%%] smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d prl=%d/%dbad wb=%d tm=%d bTrn=%d) kitWr(sw=%.0f%% smp=%.0f%%) search %d/%d(%s ce %.2f) | %s",
 				learner.updates, stage, learner.totalSteps, totalTicks / secs, s.policyLoss, s.valueLoss, s.approxKl, s.entropy, s.priorKl,
 				s.explainedVar, s.lr, aimRate * 100f, lowRate * 100f, whfRate * 100f, learner.actor.gruWeightNorm(),
 				Math.round(s.moeUsage[0] * 100f), Math.round(s.moeUsage[1] * 100f), Math.round(s.moeUsage[2] * 100f), Math.round(s.moeUsage[3] * 100f),
 				statSlotSw, statSwapPanic, shPct, shAvg, statUseFlips, statShieldBlocks, statAxeBreaks, statGapsEaten, statPotsUsed,
+				statPearls, statBadPearls, statWebs, statTotemPops, statBadTurns,
 				emaSwWr * 100f, emaSmpWr * 100f,
 				moveSearch.targetsFound(), moveSearch.searchesDone(), moveSearch.smpWinsSummary(), searchCe, league.summary()));
 		statClose = statOnBody = statClicks = statLowChg = statWhiffs = statSwings = 0;
 		statSmpTicks = statSlotSw = statSwapPanic = statShieldTicks = statUseFlips = statUseRuns = statUseRunTicks = statShieldBlocks = statAxeBreaks = statGapsEaten = statPotsUsed = 0;
+		statPearls = statBadPearls = statWebs = statTotemPops = statBadTurns = 0;
 		server.execute(() -> ArenaServer.setIdle(false));
 	}
 
@@ -647,7 +732,7 @@ final class LeagueSession implements AgentSession {
 		observer.resetEpisode();
 		observer.body().setItemReactionTicks(mode == Mode.TRAIN ? (3 + rng.nextInt(2)) : 3);
 		clock.reset(); motor.reset(); if (learner != null) learner.resetEpisode(); memCheck.reset();
-		hasPrev = false; usingItem = false; lastSwapTick = -100; prevPotions = 0;
+		hasPrev = false; usingItem = false; lastSwapTick = -100; prevPotions = 0; prevPearls = 0; prevWebs = 0; prevTotems = 0;
 		prevPhi = epDealt = epTaken = prevAbsorption = prevBotShieldCd = 0f; epTicks = ownCombo = oppCombo = critChain = 0;
 		EpisodePlan plan;
 		if (mode == Mode.CHECK) {
@@ -657,6 +742,7 @@ final class LeagueSession implements AgentSession {
 					: opp.human() != null ? EpisodePlan.ofPilot(new LeaguePilots.HumanPilot(opp.human(), seed + 1L), seed, true)
 					: EpisodePlan.ofSpar(opp.spar(), seed, true);
 			plan.kitMode = opp.kit();
+			plan.naturalRegen = opp.kit() == EpisodePlan.KitMode.SMP_FULL && (checkPair % 2 == 0);
 			plan.randomizeSlots = stage >= 6;
 			plan.terraced = opp.terraced();
 			currentKit = plan.kitMode;
@@ -675,7 +761,9 @@ final class LeagueSession implements AgentSession {
 				SwordNet sOpp = activeSearch.opponent != null ? activeSearch.opponent : selfNet;
 				plan = EpisodePlan.ofPilot(new LeaguePilots.NetPilot(sOpp, cfg.aimResponse, 1f, rng.nextLong(), null), 0xA1F0L + activeSearch.moment.kind.ordinal(), false);
 			}
-			plan.kitMode = activeSearch.moment.smpKit ? EpisodePlan.KitMode.SMP_PHASE1 : EpisodePlan.KitMode.SWORD_ONLY;
+			plan.kitMode = activeSearch.moment.fullSmpKit ? EpisodePlan.KitMode.SMP_FULL
+					: activeSearch.moment.smpKit ? EpisodePlan.KitMode.SMP_PHASE1 : EpisodePlan.KitMode.SWORD_ONLY;
+			plan.naturalRegen = false;
 			plan.randomizeSlots = stage >= 6;
 			plan.terraced = false;
 			currentKit = plan.kitMode;
@@ -686,15 +774,15 @@ final class LeagueSession implements AgentSession {
 			currentMatch = league.sampleMatch(rng, stage >= 5 ? moveSearch : null, true, stage >= 6);
 			InverseDynamics logIdm = stage >= 4 ? idm : null;
 
-			// Multi-kit curriculum in Stage 6: Human-KL challengers stay pure Sword (from banked human Sword fights);
-			// SparBot runs 80% SMP (shield/axe/gap/pot bootstrap), self/snaps/exploiter mix 65% SMP + 35% Pure Sword anchored vs frozen sword-master!
-			float smpProb = currentMatch.kind == League.OpponentKind.SPAR_BOT ? 0.80f : 0.65f;
+			// Multi-kit curriculum: Stage 6 = 35% Sword / 65% SMP_PHASE1; Stage 7 = 30% Sword (5x anchored vs sword-master) / 20% SMP_PHASE1 / 50% SMP_FULL (+Pearls/Webs/Totems/Food)!
+			float smpProb = currentMatch.kind == League.OpponentKind.SPAR_BOT ? 0.85f : (stage >= 7 ? 0.70f : 0.65f);
 			boolean smpKit = stage >= 6 && currentMatch.kind != League.OpponentKind.HUMAN_CLONE && rng.nextFloat() < smpProb;
 			if (stage >= 5 && currentMatch.startMoment != null) smpKit = currentMatch.startMoment.smpKit;
-			currentKit = smpKit ? EpisodePlan.KitMode.SMP_PHASE1 : EpisodePlan.KitMode.SWORD_ONLY;
+			boolean fullSmp = smpKit && stage >= 7 && (currentMatch.startMoment != null ? currentMatch.startMoment.fullSmpKit : rng.nextFloat() < 0.72f);
+			currentKit = fullSmp ? EpisodePlan.KitMode.SMP_FULL : (smpKit ? EpisodePlan.KitMode.SMP_PHASE1 : EpisodePlan.KitMode.SWORD_ONLY);
 
 			SwordNet snapNet = currentMatch.snapshot != null ? currentMatch.snapshot.net : null;
-			// On pure Sword snapshot rounds in Stage 6, 40% face frozen anchors/sword-master.bin so Sword mastery never regresses!
+			// On pure Sword snapshot rounds in Stage 6+, 40% face frozen anchors/sword-master.bin so Sword mastery never regresses!
 			if (!smpKit && stage >= 6 && swordMasterAnchor != null && currentMatch.kind == League.OpponentKind.PAST_SNAPSHOT && rng.nextFloat() < 0.40f) {
 				snapNet = swordMasterAnchor;
 			}
@@ -706,6 +794,7 @@ final class LeagueSession implements AgentSession {
 				case SPAR_BOT -> EpisodePlan.ofSpar(currentMatch.sparStyle, 0L, false);
 			};
 			plan.kitMode = currentKit;
+			plan.naturalRegen = fullSmp && rng.nextBoolean();
 			plan.randomizeSlots = stage >= 6;
 			plan.terraced = stage >= 6 && (smpKit ? rng.nextFloat() < 0.50f : rng.nextFloat() < 0.20f);
 
@@ -744,10 +833,24 @@ final class LeagueSession implements AgentSession {
 	}
 
 	private MoveSearch.Kind detectMoment(LocalPlayer me, boolean dCrit, boolean dNow, boolean tNow, Truth truth) {
-		if (stage >= 6 && currentKit == EpisodePlan.KitMode.SMP_PHASE1) {
-			if (truth.botShieldUp() && facts.reachDist < 5.2f && rng.nextFloat() < 0.50f) return MoveSearch.Kind.OPP_SHIELD_UP;
+		if (stage >= 6 && isSmpKit()) {
 			float meEffHp = me.getHealth() + me.getAbsorptionAmount();
-			if (meEffHp <= 13f && (InventoryObs.findHotbarSlot(me, ObsSpec.SF_GAP) >= 0 || InventoryObs.findHealPotSlot(me) >= 0)
+			if (stage >= 7 && currentKit == EpisodePlan.KitMode.SMP_FULL) {
+				if (meEffHp <= 8.5f && !InventoryObs.isTotem(me.getOffhandItem())
+						&& InventoryObs.findHotbarSlot(me, ObsSpec.SF_TOTEM) >= 0 && rng.nextFloat() < 0.70f) {
+					return MoveSearch.Kind.CRITICAL_RE_TOTEM;
+				}
+				if (meEffHp <= 10.5f && InventoryObs.findHotbarSlot(me, ObsSpec.SF_PEARL) >= 0
+						&& !me.isUsingItem() && rng.nextFloat() < 0.50f) {
+					return MoveSearch.Kind.LOW_HP_PEARL_ESCAPE;
+				}
+				if (meEffHp <= 12.5f && facts.reachDist < 4.5f && InventoryObs.findHotbarSlot(me, ObsSpec.SF_WEB) >= 0
+						&& !me.isUsingItem() && rng.nextFloat() < 0.50f) {
+					return MoveSearch.Kind.LOW_HP_WEB_TRAP;
+				}
+			}
+			if (truth.botShieldUp() && facts.reachDist < 5.2f && rng.nextFloat() < 0.50f) return MoveSearch.Kind.OPP_SHIELD_UP;
+			if (meEffHp <= 13f && (InventoryObs.findGapOnlySlot(me) >= 0 || InventoryObs.findHealPotSlot(me) >= 0)
 					&& !me.isUsingItem() && rng.nextFloat() < 0.40f) {
 				return MoveSearch.Kind.LOW_HP_GAP;
 			}

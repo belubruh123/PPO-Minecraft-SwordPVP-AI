@@ -15,6 +15,7 @@ import net.minecraft.network.protocol.game.ServerboundPlayerActionPacket;
  */
 final class AgentController {
 	private static final double TURN_SCALE = 0.15;
+	private static float remYaw, remPitch;
 
 	private AgentController() {
 	}
@@ -23,7 +24,18 @@ final class AgentController {
 		LocalPlayer player = mc.player;
 		if (player == null) return;
 		if (yaw != 0f || pitch != 0f) {
-			player.turn(yaw / TURN_SCALE, pitch / TURN_SCALE);
+			// Physical mouse-count GCD quantization matching vanilla Minecraft sensitivity formula (with residual carry).
+			double sens = mc.options.sensitivity().get();
+			double f = sens * 0.6 + 0.2;
+			double gcd = Math.max(1e-4, f * f * f * 8.0 * TURN_SCALE);
+			double wantYaw = yaw + remYaw, wantPitch = pitch + remPitch;
+			long cy = Math.round(wantYaw / gcd), cp = Math.round(wantPitch / gcd);
+			double qYaw = cy * gcd, qPitch = cp * gcd;
+			remYaw = (float) (wantYaw - qYaw);
+			remPitch = (float) (wantPitch - qPitch);
+			if (cy != 0L || cp != 0L) {
+				player.turn(qYaw / TURN_SCALE, qPitch / TURN_SCALE);
+			}
 		}
 		int wantSlot = action[ActionSpace.HOTBAR_SLOT];
 		if (wantSlot >= 1 && wantSlot <= ObsSpec.HOTBAR_SLOTS) {
@@ -51,6 +63,7 @@ final class AgentController {
 	}
 
 	static void release(Minecraft mc) {
+		remYaw = remPitch = 0f;
 		if (SwordAiClient.personPlays()) return;
 		Options o = mc.options;
 		o.keyUp.setDown(false);

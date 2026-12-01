@@ -31,8 +31,12 @@ public final class InventoryObs {
 	public static boolean isAxe(ItemStack s) { return !s.isEmpty() && s.is(ItemTags.AXES); }
 	public static boolean isShield(ItemStack s) { return !s.isEmpty() && s.is(Items.SHIELD); }
 	public static boolean isGap(ItemStack s) { return !s.isEmpty() && (s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE)); }
+	public static boolean isFood(ItemStack s) { return !s.isEmpty() && !isGap(s) && s.has(DataComponents.FOOD); }
 	public static boolean isPotion(ItemStack s) { return !s.isEmpty() && s.getItem() instanceof PotionItem; }
 	public static boolean isSplashPotion(ItemStack s) { return !s.isEmpty() && s.getItem() instanceof SplashPotionItem; }
+	public static boolean isPearl(ItemStack s) { return !s.isEmpty() && s.is(Items.ENDER_PEARL); }
+	public static boolean isWeb(ItemStack s) { return !s.isEmpty() && s.is(Items.COBWEB); }
+	public static boolean isTotem(ItemStack s) { return !s.isEmpty() && s.is(Items.TOTEM_OF_UNDYING); }
 
 	/** Encodes potion functional class into SF_TIER so SlotEncoder cleanly distinguishes Heal, Strength, Speed, Utility, and Debuff potions. */
 	public static float potionKindTier(ItemStack s) {
@@ -68,6 +72,39 @@ public final class InventoryObs {
 		int c = 0;
 		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isPotion(inv.getItem(i))) c += inv.getItem(i).getCount();
 		return c;
+	}
+
+	public static int countPearls(Player p) {
+		Inventory inv = p.getInventory();
+		int c = isPearl(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isPearl(inv.getItem(i))) c += inv.getItem(i).getCount();
+		return c;
+	}
+
+	public static int countWebs(Player p) {
+		Inventory inv = p.getInventory();
+		int c = isWeb(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isWeb(inv.getItem(i))) c += inv.getItem(i).getCount();
+		return c;
+	}
+
+	public static int countTotems(Player p) {
+		Inventory inv = p.getInventory();
+		int c = isTotem(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isTotem(inv.getItem(i))) c += inv.getItem(i).getCount();
+		return c;
+	}
+
+	public static int findGapOnlySlot(Player p) {
+		Inventory inv = p.getInventory();
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isGap(inv.getItem(i))) return i;
+		return -1;
+	}
+
+	public static int findFoodSlot(Player p) {
+		Inventory inv = p.getInventory();
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isFood(inv.getItem(i))) return i;
+		return -1;
 	}
 
 	/** Returns 0..8 hotbar slot index holding the first item matching category {@code sfCat}, or -1. */
@@ -128,7 +165,7 @@ public final class InventoryObs {
 		if (s.is(ItemTags.SWORDS)) return ObsSpec.SF_SWORD;
 		if (s.is(ItemTags.AXES)) return ObsSpec.SF_AXE;
 		if (s.is(Items.SHIELD)) return ObsSpec.SF_SHIELD;
-		if (s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE)) return ObsSpec.SF_GAP;
+		if (s.is(Items.GOLDEN_APPLE) || s.is(Items.ENCHANTED_GOLDEN_APPLE) || isFood(s)) return ObsSpec.SF_GAP;
 		if (s.getItem() instanceof PotionItem) return ObsSpec.SF_POTION;
 		if (s.is(Items.ENDER_PEARL)) return ObsSpec.SF_PEARL;
 		if (s.is(Items.COBWEB)) return ObsSpec.SF_WEB;
@@ -145,8 +182,41 @@ public final class InventoryObs {
 		if (item == Items.DIAMOND_SWORD || item == Items.DIAMOND_AXE) return 0.85f;
 		if (item == Items.IRON_SWORD || item == Items.IRON_AXE || item == Items.GOLDEN_APPLE) return 0.65f;
 		if (item == Items.STONE_SWORD || item == Items.STONE_AXE) return 0.50f;
+		if (item == Items.GOLDEN_CARROT || item == Items.COOKED_BEEF || item == Items.COOKED_PORKCHOP || item == Items.COOKED_MUTTON) return 0.40f;
 		if (item == Items.WOODEN_SWORD || item == Items.WOODEN_AXE || item == Items.GOLDEN_SWORD || item == Items.GOLDEN_AXE) return 0.35f;
+		if (isFood(s)) return 0.25f;
 		return 0.5f;
+	}
+
+	/**
+	 * Casts 3 human-visible horizontal space-clearance rays from eye level at {@code 0 deg} (center),
+	 * {@code -30 deg} (left), and {@code +30 deg} (right) up to 32 blocks, writing normalized {@code dist/32f}
+	 * into {@code out3[0..2]}. Lets the policy see open escape corridors vs nearby walls before pearling/turning.
+	 */
+	public static void fillForwardRays(Player p, float[] out3) {
+		out3[0] = out3[1] = out3[2] = 1f;
+		Level level = p.level();
+		if (level == null) return;
+		double px = p.getX(), pz = p.getZ();
+		int footY = (int) Math.floor(p.getY() + 0.1);
+		int eyeY = (int) Math.floor(p.getEyeY());
+		float baseYaw = p.getYRot();
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		float[] offsets = {0f, -30f, 30f};
+		for (int r = 0; r < 3; r++) {
+			double rad = Math.toRadians(baseYaw + offsets[r]);
+			double dx = -Math.sin(rad), dz = Math.cos(rad);
+			int clear = 32;
+			for (int d = 1; d <= 32; d++) {
+				int bx = (int) Math.floor(px + dx * d);
+				int bz = (int) Math.floor(pz + dz * d);
+				if (isSolid(level, pos.set(bx, eyeY, bz)) || isSolid(level, pos.set(bx, footY + 1, bz))) {
+					clear = d - 1;
+					break;
+				}
+			}
+			out3[r] = clear / 32f;
+		}
 	}
 
 	/**

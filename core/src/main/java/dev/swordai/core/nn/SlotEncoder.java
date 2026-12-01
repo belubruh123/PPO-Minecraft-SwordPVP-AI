@@ -18,7 +18,8 @@ import java.util.Random;
 public final class SlotEncoder {
 	public static final int SLOT_DIM = 32;
 	public static final int KIT_DIM = 2 * SLOT_DIM;
-	public static final int TAC_DIM = 16;
+	public static final int STAGE6_TAC_DIM = 16;
+	public static final int TAC_DIM = 24;
 	/** Soft-capping bounds (Gemma/AlphaZero logit tanh cap): main trunk is bounded to +/-1.5 so it can NEVER drown out the +/-4.0 tactical MLP! */
 	public static final float C_MAIN = 1.5f;
 	public static final float C_TAC = 4.0f;
@@ -31,11 +32,13 @@ public final class SlotEncoder {
 	public final Dense slotKey;
 	public final Dense slotAttn;
 	public final Dense ptrQuery;
-	/** Dedicated 2-layer Tactical Query MLP reading 16 clean combat/item scalars directly so opp-shield/low-HP cues never drown in 320 trunk activations. */
+	/** Dedicated 2-layer Tactical Query MLP reading 24 clean combat/item/odometry/ray scalars directly so SMP cues never drown in 320 trunk activations. */
 	public final Dense ptrTac1;
 	public final Dense ptrTac2;
 	/** Learnable hold-current-item hysteresis bias added to the currently selected hotbar slot (prevents hotbar panic loops). */
 	public final Param holdBias;
+	/** Learnable mid-use hysteresis bias added to the selected slot while SC_OWN_USING=1 (prevents cancelling 32-tick Golden Apples / Food mid-bite). */
+	public final Param useHoldBias;
 
 	public SlotEncoder(ParamSet ps, String name, int topWidth, Random rng) {
 		float relu = (float) Math.sqrt(2.0);
@@ -44,22 +47,27 @@ public final class SlotEncoder {
 		Arrays.fill(slotIn.bias.w, 0.05f);
 		slotKey = new Dense(ps, name + ".key", SLOT_DIM, SLOT_DIM, rng, 1f);
 		slotAttn = new Dense(ps, name + ".attn", SLOT_DIM, 1, rng, 0.1f);
-		// Bounded Dual-Tanh Target-Item Pointer: C_MAIN=1.5, C_TAC=4.0, holdBias=+3.6f (~88% hold at tick 0, tactical MLP always overrides trunk saturation!).
+		// Bounded Dual-Tanh Target-Item Pointer: C_MAIN=1.5, C_TAC=4.0, holdBias=+3.6f, useHoldBias=+3.8f (protects mid-bite Gaps/Food!).
 		ptrQuery = new Dense(ps, name + ".ptrQ", topWidth, SLOT_DIM, rng, 0f);
 		ptrTac1 = new Dense(ps, name + ".ptrTac1", TAC_DIM, SLOT_DIM, rng, relu);
 		ptrTac2 = new Dense(ps, name + ".ptrTac2", SLOT_DIM, SLOT_DIM, rng, 0f);
 		holdBias = ps.add(name + ".hold.b", 1);
 		holdBias.w[0] = 3.6f;
+		useHoldBias = ps.add(name + ".useHold.b", 1);
+		useHoldBias.w[0] = 3.8f;
 	}
 
-	/** Strict Phase-1 trained item filter: masks untrained items (Pearls/Webs/Totems/Armor/Other) from BOTH pointer & kitCtx to eliminate real-server OOD drift. */
+	/** Strict trained Stage-7 SMP item filter: allows Sword/Axe/Shield/Gap+Food/Potion/Pearl/Web/Totem; masks Armor/XP/Other & backpack (0.000% OOD drift). */
 	public static boolean isPhase1Usable(float[] slots, int off) {
 		return slots[off + ObsSpec.SF_PRESENT] >= 0.5f
 				&& (slots[off + ObsSpec.SF_SWORD] >= 0.5f
 				|| slots[off + ObsSpec.SF_AXE] >= 0.5f
 				|| slots[off + ObsSpec.SF_SHIELD] >= 0.5f
 				|| slots[off + ObsSpec.SF_GAP] >= 0.5f
-				|| slots[off + ObsSpec.SF_POTION] >= 0.5f);
+				|| slots[off + ObsSpec.SF_POTION] >= 0.5f
+				|| slots[off + ObsSpec.SF_PEARL] >= 0.5f
+				|| slots[off + ObsSpec.SF_WEB] >= 0.5f
+				|| slots[off + ObsSpec.SF_TOTEM] >= 0.5f);
 	}
 
 	public final class Cache {
@@ -74,12 +82,12 @@ public final class SlotEncoder {
 		final float[] attnWeight = new float[ObsSpec.TOTAL_SLOTS];
 		final int[] maxIdx = new int[SLOT_DIM];
 		public final float[] kitCtx = new float[KIT_DIM];
-		final float[] tacH = new float[SLOT_DIM];
+		public final float[] tacH = new float[SLOT_DIM];
 		final float[] tacQ = new float[SLOT_DIM];
 		final float[] query = new float[SLOT_DIM];
 		final float[] tanhMain = new float[ObsSpec.HOTBAR_SLOTS];
 		final float[] tanhTac = new float[ObsSpec.HOTBAR_SLOTS];
-		boolean hasTac;
+		boolean hasTac, ownUsing;
 		int presentCount;
 
 		/** Whether another tick has the exact same unmasked HOTBAR_SLOT action support (for CAPS smoothness). */
@@ -178,14 +186,21 @@ public final class SlotEncoder {
 		}
 	}
 
+	/** Legacy overload with {@code ownUsing=false} (unit tests). */
+	public void writePointerLogits(float[] top, float[] tac, float[] logitsOut, Cache c) {
+		writePointerLogits(top, tac, false, logitsOut, c);
+	}
+
 	/**
 	 * Writes permutation-equivariant Bounded Dual-Tanh Target-Item Pointer logits for {@code HOTBAR_SLOT}:
-	 * {@code C_MAIN * tanh(q_main · k_s / (C_MAIN * sqrt(D))) + C_TAC * tanh(q_tac · k_s / (C_TAC * sqrt(D))) + holdBias * selected}.
-	 * Bounding {@code q_main} to +/-1.5 guarantees Sword self-play can NEVER drown out {@code q_tac} (+/-4.0) on opp-shield or low-HP cues!
+	 * {@code C_MAIN * tanh(q_main · k_s / (C_MAIN * sqrt(D))) + C_TAC * tanh(q_tac · k_s / (C_TAC * sqrt(D))) + (holdBias + useHoldBias*ownUsing) * selected}.
+	 * Bounding {@code q_main} to +/-1.5 guarantees Sword self-play can NEVER drown out {@code q_tac} (+/-4.0),
+	 * and {@code useHoldBias} protects 32-tick Golden Apple / Food eating from mid-bite hotbar cancellation!
 	 */
-	public void writePointerLogits(float[] top, float[] tac, float[] logitsOut, Cache c) {
+	public void writePointerLogits(float[] top, float[] tac, boolean ownUsing, float[] logitsOut, Cache c) {
 		ptrQuery.forward(top, 0, c.query, 0);
 		c.hasTac = tac != null;
+		c.ownUsing = ownUsing;
 		if (c.hasTac) {
 			ptrTac1.forward(tac, 0, c.tacH, 0);
 			for (int j = 0; j < SLOT_DIM; j++) if (c.tacH[j] < 0f) c.tacH[j] = 0f;
@@ -195,7 +210,7 @@ public final class SlotEncoder {
 			Arrays.fill(c.tacQ, 0f);
 		}
 		logitsOut[HOTBAR_OFF] = c.keepMasked ? MASK_LOGIT : 0f;
-		float hb = holdBias.w[0];
+		float hb = holdBias.w[0] + (ownUsing ? useHoldBias.w[0] : 0f);
 		float invMain = INV_SQRT_D / C_MAIN, invTac = INV_SQRT_D / C_TAC;
 		for (int sl = 0; sl < ObsSpec.HOTBAR_SLOTS; sl++) {
 			if (c.masked[sl]) {
@@ -218,11 +233,17 @@ public final class SlotEncoder {
 		}
 	}
 
+	/** Legacy overload without extra {@code dTacHExtra} gradient. */
+	public void backwardPointerTop(float[] top, float[] tac, float[] dLogits, Cache c, Scratch s, float[] dTop, float[][] grads) {
+		backwardPointerTop(top, tac, dLogits, null, c, s, dTop, grads);
+	}
+
 	/**
 	 * Step 1 of backward (BEFORE MoE backward): backpropagates {@code dLogits[HOTBAR_OFF..HOTBAR_OFF+10)}
-	 * through {@code holdBias}, bounded {@code ptrQuery}, and bounded {@code ptrTac1/ptrTac2}, ACCUMULATING into {@code dTop} and {@code grads}.
+	 * through {@code holdBias}, {@code useHoldBias}, bounded {@code ptrQuery}, and bounded {@code ptrTac1/ptrTac2}
+	 * (plus optional {@code dTacHExtra} from {@code tacHeads}), ACCUMULATING into {@code dTop} and {@code grads}.
 	 */
-	public void backwardPointerTop(float[] top, float[] tac, float[] dLogits, Cache c, Scratch s, float[] dTop, float[][] grads) {
+	public void backwardPointerTop(float[] top, float[] tac, float[] dLogits, float[] dTacHExtra, Cache c, Scratch s, float[] dTop, float[][] grads) {
 		Arrays.fill(s.dQ, 0f);
 		Arrays.fill(s.dTacQ, 0f);
 		float dHold = 0f;
@@ -241,10 +262,14 @@ public final class SlotEncoder {
 			}
 		}
 		grads[holdBias.id][0] += dHold;
+		if (c.ownUsing) grads[useHoldBias.id][0] += dHold;
 		ptrQuery.backward(top, 0, s.dQ, 0, s.dTopTmp, 0, grads);
 		for (int i = 0; i < dTop.length; i++) dTop[i] += s.dTopTmp[i];
 		if (c.hasTac) {
 			ptrTac2.backward(c.tacH, 0, s.dTacQ, 0, s.dTacH, 0, grads);
+			if (dTacHExtra != null) {
+				for (int j = 0; j < SLOT_DIM; j++) s.dTacH[j] += dTacHExtra[j];
+			}
 			for (int j = 0; j < SLOT_DIM; j++) if (c.tacH[j] <= 0f) s.dTacH[j] = 0f;
 			ptrTac1.backward(tac, 0, s.dTacH, 0, null, 0, grads);
 		}

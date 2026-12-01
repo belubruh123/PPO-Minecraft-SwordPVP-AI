@@ -28,6 +28,7 @@ final class Observer {
 	private final SightTracker sight = new SightTracker();
 	private final BodyState body = new BodyState();
 	private final float[] view = new float[3];
+	private final float[] rays = new float[3];
 	private long lastSequence = -1;
 	private boolean stale;
 
@@ -78,6 +79,11 @@ final class Observer {
 		b.ownShieldCooldown = InventoryObs.shieldCooldown(me);
 		b.ownHeldSword = InventoryObs.isSword(me.getMainHandItem());
 		b.ownHeldAxe = InventoryObs.isAxe(me.getMainHandItem());
+		InventoryObs.fillForwardRays(me, rays);
+		b.rayCenter = rays[0]; b.rayLeft = rays[1]; b.rayRight = rays[2];
+		b.hunger = me.getFoodData().getFoodLevel() / 20f;
+		b.saturation = Math.min(1f, me.getFoodData().getSaturationLevel() / 20f);
+		b.absorption = Math.min(1f, me.getAbsorptionAmount() / 16f);
 	}
 
 	void fillActorOnly(Obs obs, LocalPlayer me, Player opponent, double fallbackFloorY, SessionClock clock,

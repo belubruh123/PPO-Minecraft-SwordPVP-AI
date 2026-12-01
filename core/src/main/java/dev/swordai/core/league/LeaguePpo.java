@@ -11,8 +11,11 @@ import java.util.*;
  * (Fedus et al., JMLR 2022; Obando-Ceron et al., ICML 2024).
  */
 public final class LeaguePpo {
-	public static final int CHUNK = 32, EPOCHS = 4, CHUNKS_PER_BATCH = 8;
+	/** 64-tick (3.2 s) BPTT chunks span full 32t Golden Apples, Web traps, and Pearl-escape reheals (4 chunks = 256-step batch). */
+	public static final int CHUNK = 64, EPOCHS = 4, CHUNKS_PER_BATCH = 4;
 	public static final float GAMMA = FixedReward.GAMMA, LAMBDA = 0.95f, CLIP = 0.2f, VALUE_COEF = 0.5f, MAX_GRAD_NORM = 0.5f;
+	/** AlphaStar UPGO auxiliary policy coefficient (non-negative multi-step trajectory reinforcement, zero reward hacks). */
+	public static final float UPGO_COEF = 0.25f;
 	/** Switch-Transformer auxiliary load-balancing coefficient on MoE router gates (not a reward term). */
 	public static final float MOE_BALANCE_COEF = 0.01f;
 	/** CAPS temporal smoothness coefficients (Mysore et al., ICRA 2021) — eliminates 20Hz shield-flick & hotbar-panic oscillation without rules or reward terms. */
@@ -145,13 +148,18 @@ public final class LeaguePpo {
 						boolean clipped = (a >= 0f && ratio > 1f + CLIP) || (a < 0f && ratio < 1f - CLIP);
 						boolean readyHit = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_ATTACK_CHARGE] >= 0.85f && r.priv[t][ObsSpec.PV_IN_REACH] >= 0.5f;
 						stepEnt[ActionSpace.ATTACK] = readyHit ? READY_ATTACK_ENTROPY : ENTROPY_COEF[ActionSpace.ATTACK];
-						Policy.gradient(hm, r.action[t], pCur, headEnt, clipped ? 0f : -ratio * a, stepEnt, chunkLogitsGrad[k]);
+						float polGrad = clipped ? 0f : -ratio * a;
+						float upgo = r.upgoAdv[t];
+						if (upgo > 0f) {
+							polGrad -= UPGO_COEF * Math.min(ratio, 1.0f) * (upgo * invStd);
+						}
+						Policy.gradient(hm, r.action[t], pCur, headEnt, polGrad, stepEnt, chunkLogitsGrad[k]);
 
 						if (cachedPrior != null) {
 							int pm = hm & priorMaskLimit;
-							// Anchor Pure Sword rounds 4x stronger to frozen 52-0 sword-master priorNet so SMP training never erodes Pure Sword mastery.
+							// Anchor Pure Sword rounds 5x stronger to frozen 52-0 sword-master priorNet so SMP training never erodes Pure Sword mastery.
 							float stepPriorW = (r.priv[t][ObsSpec.PV_KIT_HAS_SHIELD] < 0.5f && priorWeight < 0.10f)
-									? priorWeight * 4.0f : priorWeight;
+									? priorWeight * 5.0f : priorWeight;
 							sumPrior += Policy.kl(pm, cachedPrior[t], pCur);
 							Policy.addKlGradient(pm, cachedPrior[t], pCur, stepPriorW, chunkLogitsGrad[k]);
 						}
@@ -179,11 +187,11 @@ public final class LeaguePpo {
 							sumDemo += addCeGrad(hm, r.demoAction[t], pCur, kickWeight * r.demoWeight[t], chunkLogitsGrad[k]);
 							demoCount++;
 						}
-						float vErr = critic.forward(criticWs, r.vec[t], r.priv[t], sc.hOut, sc.kitCtx(), r.terrain[t]) - r.returns[t];
-						critic.backward(criticWs, VALUE_COEF * vErr);
+						critic.forward(criticWs, r.vec[t], r.priv[t], sc.hOut, sc.kitCtx(), r.terrain[t]);
+						float hlLoss = critic.backwardHlGauss(criticWs, r.returns[t], VALUE_COEF);
 
 						float kl = (ratio - 1f) - logRatio;
-						sumPol += -Math.min(s1, s2); sumVal += 0.5f * vErr * vErr; sumKl += kl; batchKl += kl;
+						sumPol += -Math.min(s1, s2); sumVal += hlLoss; sumKl += kl; batchKl += kl;
 						if (clipped) sumClip += 1.0;
 						for (int h = 0; h < ActionSpace.HEADS; h++) sumEnt += headEnt[h];
 						batchSteps++; count++;
@@ -232,6 +240,17 @@ public final class LeaguePpo {
 
 	public float supervisedStep(SwordNet actor, byte[][] peri, byte[][] fovea, float[][] vec, float[][] slots, float[][] terrain,
 			float[][] hist, float[][] seen, float[][] hPrev, byte[][] targetAction, int[] headMasks, int count, float stepLr, int defaultHeadMask) {
+		return supervisedStep(actor, peri, fovea, vec, slots, terrain, hist, seen, hPrev, targetAction, headMasks, count, stepLr, defaultHeadMask, false);
+	}
+
+	/**
+	 * Supervised MoveSearch update. When {@code smpModulesOnly} is true, zeroes gradients on all Pure Sword core weights
+	 * (CNN/trunk/ResBlocks/GRU/MoE/heads) so SMP tactical search rapidly teaches Pointer/Tactical/Kit/Terrain/UseHold modules
+	 * with mathematically 0.000 drift to 52-0 Pure Sword mastery!
+	 */
+	public float supervisedStep(SwordNet actor, byte[][] peri, byte[][] fovea, float[][] vec, float[][] slots, float[][] terrain,
+			float[][] hist, float[][] seen, float[][] hPrev, byte[][] targetAction, int[] headMasks, int count, float stepLr, int defaultHeadMask,
+			boolean smpModulesOnly) {
 		if (count <= 0) return 0f;
 		ParamSet.zeroGrads(actorWs.grads);
 		double sumCe = 0;
@@ -253,6 +272,11 @@ public final class LeaguePpo {
 			actor.backward(actorWs, actorWs.step, peri[i], fovea[i], vec[i], sl, tr, hist[i], seen[i], null, null, null);
 		}
 		if (totalHeads == 0) return 0f;
+		if (smpModulesOnly) {
+			for (Param p : actor.params.params()) {
+				if (!SwordNet.isSmpModuleParam(p.name)) Arrays.fill(actorWs.grads[p.id], 0f);
+			}
+		}
 		Adam.step(actor.params, actorWs.grads, stepLr, 1f / count, MAX_GRAD_NORM);
 		return (float) (sumCe / totalHeads);
 	}

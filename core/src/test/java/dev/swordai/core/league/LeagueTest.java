@@ -600,12 +600,14 @@ final class LeagueTest {
 		dev.swordai.core.nn.SlotEncoder se = new dev.swordai.core.nn.SlotEncoder(sps, "slot", 16, rng);
 		for (int i = 0; i < se.ptrQuery.weight.w.length; i++) se.ptrQuery.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
 		for (int i = 0; i < se.ptrTac2.weight.w.length; i++) se.ptrTac2.weight.w[i] = (float) rng.nextGaussian() * 0.25f;
-		// Keep holdBias O(1) during float32 finite-diff check so tiny 1e-5 logit deltas aren't lost in float32 ulp cancellation.
+		// Keep holdBias/useHoldBias O(1) during float32 finite-diff check so tiny 1e-5 logit deltas aren't lost in float32 ulp cancellation.
 		se.holdBias.w[0] = 0.8f;
+		se.useHoldBias.w[0] = 0.6f;
 		float[] slots = new float[ObsSpec.SLOTS_SIZE];
 		putSlot(slots, 1, ObsSpec.SF_SWORD, 0.85f, 1f);
-		putSlot(slots, 3, ObsSpec.SF_PEARL, 0.50f, 0f); // Untrained Phase-2 item: MUST be masked!
+		putSlot(slots, 3, ObsSpec.SF_OTHER, 0.50f, 0f); // Untrained junk block: MUST be masked!
 		putSlot(slots, 5, ObsSpec.SF_AXE, 0.85f, 0f);
+		putSlot(slots, 7, ObsSpec.SF_PEARL, 0.50f, 0f); // Stage 7 unlocked Pearl: MUST be active!
 		putSlot(slots, 9, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
 		float[] top = new float[16], tac = new float[dev.swordai.core.nn.SlotEncoder.TAC_DIM], dTop = new float[16], dLogits = new float[ActionSpace.TOTAL_LOGITS];
 		float[] logits = new float[ActionSpace.TOTAL_LOGITS], kitTgt = new float[dev.swordai.core.nn.SlotEncoder.KIT_DIM], ptrTgt = new float[10];
@@ -617,13 +619,13 @@ final class LeagueTest {
 		dev.swordai.core.nn.SlotEncoder.Scratch ss = se.newScratch();
 		float[][] sgr = sps.newGrads();
 		se.encodeSlots(slots, sc, ss);
-		se.writePointerLogits(top, tac, logits, sc);
+		se.writePointerLogits(top, tac, true, logits, sc);
 		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
 		float[] dKit = new float[dev.swordai.core.nn.SlotEncoder.KIT_DIM];
 		for (int i = 0; i < dKit.length; i++) dKit[i] = sc.kitCtx[i] - kitTgt[i];
-		// Verify Target-Item mask: empty slot 0, untrained Pearl slot 3, and keep action 0 are masked; selected Sword slot 1 & Axe slot 5 are BOTH active!
-		assertTrue(sc.keepMasked && sc.masked[0] && sc.masked[3] && !sc.masked[1] && !sc.masked[5],
-				"Empty & untrained Pearl slots masked; held Sword (1) & Axe (5) both active under Target-Item Pointer");
+		// Verify Target-Item mask: empty slot 0, untrained SF_OTHER slot 3, and keep action 0 are masked; Sword(1), Axe(5), Pearl(7) active!
+		assertTrue(sc.keepMasked && sc.masked[0] && sc.masked[3] && !sc.masked[1] && !sc.masked[5] && !sc.masked[7],
+				"Empty & untrained SF_OTHER slots masked; held Sword (1), Axe (5) & Stage 7 Pearl (7) active under Target-Item Pointer");
 		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, logits[hbOff], 1e-3f);
 		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, logits[hbOff + 1 + 0], 1e-3f);
 		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, logits[hbOff + 1 + 3], 1e-3f);
@@ -666,7 +668,7 @@ final class LeagueTest {
 		dev.swordai.core.nn.SlotEncoder.Scratch s = se.newScratch();
 		float[] logits = new float[ActionSpace.TOTAL_LOGITS];
 		se.encodeSlots(slots, c, s);
-		se.writePointerLogits(top, tac, logits, c);
+		se.writePointerLogits(top, tac, true, logits, c);
 		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
 		double l = 0;
 		for (int i = 0; i < kitTgt.length; i++) { double d = c.kitCtx[i] - kitTgt[i]; l += 0.5 * d * d; }
@@ -688,20 +690,22 @@ final class LeagueTest {
 		Obs a = randomObs(rng), b = new Obs();
 		b.copyFrom(a);
 		Arrays.fill(a.slots, 0f); Arrays.fill(b.slots, 0f);
-		// Layout A (clean training arena): Sword in 0 (held), Axe in 2, Gap in 5, Heal Pot in 6, Shield in offhand
+		// Layout A (clean training arena): Sword in 0 (held), Axe in 2, Gap in 5, Heal Pot in 6, Pearl in 7, Web in 8, Shield in offhand
 		putSlot(a.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(a.slots, 2, ObsSpec.SF_AXE, 0.85f, 0f);
 		putSlot(a.slots, 5, ObsSpec.SF_GAP, 0.65f, 0f);
 		putSlot(a.slots, 6, ObsSpec.SF_POTION, 1.00f, 0f);
+		putSlot(a.slots, 7, ObsSpec.SF_PEARL, 0.50f, 0f);
+		putSlot(a.slots, 8, ObsSpec.SF_WEB, 0.50f, 0f);
 		putSlot(a.slots, 9, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
-		// Layout B (real SMP server with scrambled hotbar + untrained Pearls/Webs/Totems/Other + full backpack!):
+		// Layout B (real SMP server with scrambled hotbar + untrained Armor/XP/Other + full backpack!):
 		putSlot(b.slots, 7, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(b.slots, 1, ObsSpec.SF_AXE, 0.85f, 0f);
 		putSlot(b.slots, 8, ObsSpec.SF_GAP, 0.65f, 0f);
 		putSlot(b.slots, 3, ObsSpec.SF_POTION, 1.00f, 0f);
 		putSlot(b.slots, 0, ObsSpec.SF_PEARL, 0.50f, 0f);
 		putSlot(b.slots, 2, ObsSpec.SF_WEB, 0.50f, 0f);
-		putSlot(b.slots, 4, ObsSpec.SF_TOTEM, 0.50f, 0f);
+		putSlot(b.slots, 4, ObsSpec.SF_ARMOR_XP, 0.50f, 0f);
 		putSlot(b.slots, 5, ObsSpec.SF_OTHER, 0.50f, 0f);
 		putSlot(b.slots, 9, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
 		for (int bp = 10; bp < 25; bp++) putSlot(b.slots, bp, ObsSpec.SF_ARMOR_XP, 0.85f, 0f);
@@ -711,18 +715,19 @@ final class LeagueTest {
 		net.forward(wsA, wsA.step, a.peri, a.fovea, a.vec, a.slots, a.terrain, hist, seen, h0, null);
 		net.forward(wsB, wsB.step, b.peri, b.fovea, b.vec, b.slots, b.terrain, hist, seen, h0, null);
 
-		// Kit context & non-pointer heads MUST be bit-for-bit identical despite scrambled hotbar + OOD Pearls/Webs/Backpack!
+		// Kit context & non-pointer heads MUST be bit-for-bit identical despite scrambled hotbar + OOD Armor/XP/Other/Backpack!
 		assertArrayEquals(wsA.step.kitCtx(), wsB.step.kitCtx(), 1e-5f, "Kit context must be permutation-invariant & OOD-immune");
 		int hb = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
 		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsA.step.logits[hb], 1e-3f);
 		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb], 1e-3f);
-		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 0], 1e-3f, "Untrained Pearl slot 0 must be masked");
-		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 2], 1e-3f, "Untrained Web slot 2 must be masked");
-		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 4], 1e-3f, "Untrained Totem slot 4 must be masked");
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 4], 1e-3f, "Untrained Armor/XP slot 4 must be masked");
+		assertEquals(dev.swordai.core.nn.SlotEncoder.MASK_LOGIT, wsB.step.logits[hb + 1 + 5], 1e-3f, "Untrained Other slot 5 must be masked");
 		assertEquals(wsA.step.logits[hb + 1 + 0], wsB.step.logits[hb + 1 + 7], 1e-5f, "Selected Sword pointer logit must follow slot 0->7");
 		assertEquals(wsA.step.logits[hb + 1 + 2], wsB.step.logits[hb + 1 + 1], 1e-5f, "Axe pointer logit must follow slot 2->1");
 		assertEquals(wsA.step.logits[hb + 1 + 5], wsB.step.logits[hb + 1 + 8], 1e-5f, "Gap pointer logit must follow slot 5->8");
 		assertEquals(wsA.step.logits[hb + 1 + 6], wsB.step.logits[hb + 1 + 3], 1e-5f, "Heal Pot pointer logit must follow slot 6->3");
+		assertEquals(wsA.step.logits[hb + 1 + 7], wsB.step.logits[hb + 1 + 0], 1e-5f, "Stage 7 Pearl pointer logit must follow slot 7->0");
+		assertEquals(wsA.step.logits[hb + 1 + 8], wsB.step.logits[hb + 1 + 2], 1e-5f, "Stage 7 Web pointer logit must follow slot 8->2");
 		assertEquals(wsA.step.logits[ActionSpace.OFFSETS[ActionSpace.USE_ITEM] + 1],
 				wsB.step.logits[ActionSpace.OFFSETS[ActionSpace.USE_ITEM] + 1], 1e-5f, "USE_ITEM logit must be 100% OOD-immune");
 	}
@@ -828,6 +833,156 @@ final class LeagueTest {
 		for (int e = 0; e < dev.swordai.core.nn.MoEBlock.EXPERTS; e++) {
 			assertTrue(st.moeUsage[e] > 0.10f && st.moeUsage[e] < 0.45f, "MoE expert " + e + " usage balanced: " + st.moeUsage[e]);
 		}
+	}
+
+	@Test
+	void hlGaussCriticMatchesFiniteDifferences() {
+		SwordCritic critic = new SwordCritic(31415L);
+		Random rng = new Random(31415L);
+		float[] vec = new float[ObsSpec.VEC], priv = new float[ObsSpec.PRIV];
+		float[] gru = new float[ObsMemory.GRU_HIDDEN], kit = new float[dev.swordai.core.nn.SlotEncoder.KIT_DIM], terr = new float[ObsSpec.TERRAIN_SIZE];
+		for (int i = 0; i < vec.length; i++) vec[i] = (float) rng.nextGaussian() * 0.3f;
+		for (int i = 0; i < priv.length; i++) priv[i] = (float) rng.nextGaussian() * 0.3f;
+		for (int i = 0; i < kit.length; i++) kit[i] = (float) rng.nextGaussian() * 0.3f;
+		for (int i = 0; i < terr.length; i++) terr[i] = (float) rng.nextGaussian() * 0.3f;
+
+		float[] tgtProbs = new float[SwordCritic.BINS];
+		SwordCritic.hlGaussTarget(0.85f, tgtProbs);
+		double sumP = 0;
+		for (float q : tgtProbs) { assertTrue(q >= 0f); sumP += q; }
+		assertEquals(1.0, sumP, 1e-5, "HL-Gauss target histogram must sum to 1.0");
+
+		SwordCritic.Workspace ws = critic.newWorkspace();
+		ParamSet.zeroGrads(ws.grads);
+		critic.forward(ws, vec, priv, gru, kit, terr);
+		float ce = critic.backwardHlGauss(ws, 0.85f, 0.5f);
+		assertTrue(Float.isFinite(ce) && ce > 0f);
+
+		float eps = 2e-3f;
+		double maxRel = 0;
+		for (Param p : critic.params.params()) {
+			for (int idx = 0; idx < p.w.length; idx += Math.max(1, p.w.length / 5)) {
+				float orig = p.w[idx];
+				p.w[idx] = orig + eps; double lp = hlLoss(critic, vec, priv, gru, kit, terr, 0.85f, 0.5f);
+				p.w[idx] = orig - eps; double lm = hlLoss(critic, vec, priv, gru, kit, terr, 0.85f, 0.5f);
+				p.w[idx] = orig;
+				double num = (lp - lm) / (2 * eps), ana = ws.grads[p.id][idx];
+				double rel = Math.abs(num - ana) / Math.max(1e-2, Math.abs(num) + Math.abs(ana));
+				maxRel = Math.max(maxRel, rel);
+			}
+		}
+		assertTrue(maxRel < 0.015, "HL-Gauss Critic gradient mismatch: maxRel=" + maxRel);
+	}
+
+	private static double hlLoss(SwordCritic critic, float[] vec, float[] priv, float[] gru, float[] kit, float[] terr, float target, float weight) {
+		SwordCritic.Workspace ws = critic.newWorkspace();
+		critic.forward(ws, vec, priv, gru, kit, terr);
+		return weight * critic.backwardHlGauss(ws, target, 1f);
+	}
+
+	@Test
+	void upgoPropagatesPositiveHorizonWithoutPunishingLaterBlunder() {
+		LeagueRollout r = new LeagueRollout(4);
+		Obs o = new Obs();
+		int[] a = new int[ActionSpace.HEADS];
+		float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
+		// Step 0: smart Web/Pearl setup (r=0, V=0.1); Step 1: heals big (+0.8, V=0.5); Step 2: later blunder (-1.0, V=0.7, done)
+		r.add(o, zH, zS, zG, ActionSpace.PHASE1_HEADS, a, -1f, 0.10f, 0.0f, false, null, 0f);
+		r.add(o, zH, zS, zG, ActionSpace.PHASE1_HEADS, a, -1f, 0.50f, 0.80f, false, null, 0f);
+		r.add(o, zH, zS, zG, ActionSpace.PHASE1_HEADS, a, -1f, 0.70f, -1.0f, true, null, 0f);
+		r.computeGae(0f, 0.99f, 0.95f);
+		// Step 2 blundered (-1.0 < V=0.7) -> UPGO bootstraps step 1 at V(2)=0.70 instead of -1.0!
+		// So G_1 = 0.80 + 0.99 * 0.70 = 1.493 (> V_1=0.50), G_0 = 0 + 0.99 * 1.493 = 1.478 (> V_0=0.10)!
+		assertEquals(0f, r.upgoAdv[2], 1e-5f, "Blunder step must have 0 UPGO advantage");
+		assertTrue(r.upgoAdv[1] > 0.9f, "Step 1 healing must keep positive UPGO credit despite later blunder: " + r.upgoAdv[1]);
+		assertTrue(r.upgoAdv[0] > 1.3f, "Step 0 setup must propagate UPGO credit across horizon: " + r.upgoAdv[0]);
+	}
+
+	@Test
+	void visualOdometryCompassTracksTurnAndPearlTeleport() {
+		dev.swordai.core.rl.SightTracker st = new dev.swordai.core.rl.SightTracker();
+		float[] seen = new float[ObsSpec.STATS], empty = new float[ObsSpec.STATS], vec = new float[ObsSpec.VEC];
+		// Facing yaw=0 (+Z), opponent visible dead center at ~4 blocks ahead!
+		float appH = dev.swordai.core.vision.ViewGeometry.apparentSize(1.8f, 4.0f);
+		seen[ObsSpec.ST_ANY_VISIBLE] = 1f;
+		seen[ObsSpec.ST_ANY_X] = 0f;
+		seen[ObsSpec.ST_TOP] = appH * 0.5f;
+		seen[ObsSpec.ST_BOTTOM] = -appH * 0.5f;
+		st.update(seen, 0f, 0f, 0f, 0f, 0f, 0f);
+		st.write(vec);
+		assertEquals(0f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_SIN_YAW], 1e-3f);
+		assertEquals(1f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_COS_YAW], 1e-3f);
+		assertEquals(4f / 24f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_DIST], 0.02f);
+		assertEquals(0f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_AGE], 1e-4f);
+
+		// Turn 180 deg away (yaw=180) and Pearl 20 blocks backward along -Z (ownDz = -20): enemy is now ~24 blocks dead behind!
+		st.update(empty, 180f, 0f, 180f, 0f, 0f, -20f);
+		st.write(vec);
+		assertEquals(0f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_SIN_YAW], 1e-3f);
+		assertEquals(-1f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_COS_YAW], 1e-3f, "Opponent must read dead behind (-1)");
+		assertEquals(1.0f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_DIST], 0.02f, "Post-pearl distance must read ~24 blocks (1.0)");
+		assertEquals(0.01f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_AGE], 1e-4f, "5s memory clock = 1/100 after 1 unseen tick");
+
+		// Turn 90 deg right (yaw=90 -> facing -X; enemy at +Z is 90 deg LEFT -> sinYaw = -1, cosYaw = 0)!
+		st.update(empty, 90f, 0f, 90f, 0f, 0f, 0f);
+		st.write(vec);
+		assertEquals(-1f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_SIN_YAW], 1e-3f, "Facing -X, enemy at +Z must be 90 deg left (-1)");
+		assertEquals(0f, vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_COS_YAW], 1e-3f);
+	}
+
+	@Test
+	void smpOnlySupervisedStepPreservesPureSwordWeightsExact() {
+		LeagueLearner learner = new LeagueLearner(128, 888L);
+		Random rng = new Random(888L);
+		// Snapshot all Pure Sword core weights before SMP-only MoveSearch step!
+		java.util.Map<String, float[]> before = new java.util.HashMap<>();
+		for (Param p : learner.actor.params.params()) {
+			if (!SwordNet.isSmpModuleParam(p.name)) before.put(p.name, p.w.clone());
+		}
+		Obs o = randomObs(rng);
+		putSlot(o.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(o.slots, 4, ObsSpec.SF_AXE, 0.85f, 0f);
+		byte[] act = new byte[ActionSpace.HEADS];
+		act[ActionSpace.HOTBAR_SLOT] = 5; act[ActionSpace.USE_ITEM] = 1; act[ActionSpace.PITCH] = 10;
+		int[] masks = {MoveSearch.SMP_ITEM_HEADS | (1 << ActionSpace.PITCH)};
+		float ce = learner.ppo.supervisedStep(learner.actor, new byte[][]{o.peri}, new byte[][]{o.fovea}, new float[][]{o.vec},
+				new float[][]{o.slots}, new float[][]{o.terrain}, new float[][]{new float[ObsMemory.HIST]},
+				new float[][]{new float[ObsMemory.SEEN]}, new float[][]{new float[ObsMemory.GRU_HIDDEN]},
+				new byte[][]{act}, masks, 1, 1e-3f, MoveSearch.SMP_ITEM_HEADS, true);
+		assertTrue(Float.isFinite(ce) && ce > 0f);
+		// EVERY single Pure Sword weight must be BIT-FOR-BIT identical (0.000 drift)!
+		for (Param p : learner.actor.params.params()) {
+			if (!SwordNet.isSmpModuleParam(p.name)) {
+				assertArrayEquals(before.get(p.name), p.w, 0f, "SMP-only search must NOT modify Pure Sword param: " + p.name);
+			}
+		}
+	}
+
+	@Test
+	void net2NetSurgeryFromStage6Run140AnchorPreservesWeightsAndProtectsMidBiteGaps() throws Exception {
+		Path run140 = Path.of("..", "run", "swordai", "anchors", "smp-core-run140.bin");
+		if (!Files.exists(run140)) return;
+		LeagueLearner learner = new LeagueLearner(128, 141L);
+		assertTrue(learner.load(run140), "Must load Stage 6 Run 140 anchor via exact Net2Net surgery (148->158, ptrTac 16->24, HL-Gauss critic)");
+		assertFalse(learner.hasNonFiniteWeights(), "No NaN/Inf weights after Stage 6 -> Stage 7 surgery");
+		assertTrue(learner.actor.gruWeightNorm() > 5.0f, "Must preserve Stage 6 256-GRU weights: " + learner.actor.gruWeightNorm());
+		assertEquals(0L, learner.critic.params.adamSteps, "Fresh 51-bin HL-Gauss critic must trigger surgery warmup");
+
+		// Verify slot.useHold.b protects a mid-bite 32-tick Golden Apple from cancelling back to Sword!
+		Obs probe = randomObs(new Random(42L));
+		Arrays.fill(probe.vec, 0f);
+		probe.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.35f;
+		probe.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING] = 1.0f;
+		putSlot(probe.slots, 0, ObsSpec.SF_SWORD, 0.85f, 0f);
+		putSlot(probe.slots, 2, ObsSpec.SF_GAP, 0.65f, 1f);
+		putSlot(probe.slots, 9, ObsSpec.SF_SHIELD, 0.50f, 0.5f);
+		SwordNet.Workspace ws = learner.actor.newWorkspace();
+		learner.actor.forward(ws, ws.step, probe.peri, probe.fovea, probe.vec, probe.slots, probe.terrain,
+				new float[ObsMemory.HIST], new float[ObsMemory.SEEN], new float[ObsMemory.GRU_HIDDEN], null);
+		float[] p = new float[ActionSpace.TOTAL_LOGITS];
+		dev.swordai.core.rl.Policy.allProbs(ws.step.logits, p);
+		float pGapHold = p[ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT] + 1 + 2];
+		assertTrue(pGapHold > 0.85f, "Stage 7 slot.useHold.b must hold Gap while eating (was 31% in Run 140!): got " + pGapHold);
 	}
 
 	private static void putSlot(float[] slots, int idx, int cat, float tier, float selected) {

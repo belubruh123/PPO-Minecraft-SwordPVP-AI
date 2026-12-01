@@ -53,7 +53,7 @@ public final class ObsBuilder {
 		Arrays.fill(obs.vec, 0f);
 		System.arraycopy(frame.peri, 0, obs.peri, 0, ObsSpec.PERI_SIZE);
 		System.arraycopy(frame.fovea, 0, obs.fovea, 0, ObsSpec.FOVEA_SIZE);
-		sight.update(frame.stats, frame.viewYaw, frame.viewPitch, body.yaw, body.pitch);
+		sight.update(frame.stats, frame.viewYaw, frame.viewPitch, body.yaw, body.pitch, body.ownWorldDx, body.ownWorldDz);
 		sight.write(obs.vec);
 		body.write(obs.vec, frame.enemyVisible());
 		motor.write(obs.vec);

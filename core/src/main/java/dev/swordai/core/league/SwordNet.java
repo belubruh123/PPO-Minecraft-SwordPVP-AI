@@ -45,6 +45,7 @@ public final class SwordNet {
 	public final SlotEncoder slotEncoder;
 	private final Dense kitNew, kitHeads;
 	private final Dense terrIn, terrNew, terrHeads;
+	private final Dense tacHeads;
 	public final MoEBlock moe;
 	/** Learnable Schmitt-trigger hysteresis bias added to USE_ITEM=1 while SC_OWN_USING=1 (prevents 1.8t Bernoulli shield flicking & unlocks 5t shield / 32t gap holds without rules). */
 	public final Param useHoldBias;
@@ -84,6 +85,7 @@ public final class SwordNet {
 		terrIn = new Dense(params, "terr.in", ObsSpec.TERRAIN_SIZE, TERRAIN_DIM, rng, relu);
 		terrNew = new Dense(params, "terr.new", TERRAIN_DIM, NEW, rng, 0f);
 		terrHeads = new Dense(params, "terr.heads", TERRAIN_DIM, ActionSpace.TOTAL_LOGITS, rng, 0f);
+		tacHeads = new Dense(params, "tac.heads", SlotEncoder.SLOT_DIM, ActionSpace.TOTAL_LOGITS, rng, 0f);
 		moe = new MoEBlock(params, "moe", TOP, BLOCK_HIDDEN, MOE_ROUTER_IN, rng);
 		useHoldBias = params.add("use.hold.b", 1);
 		useHoldBias.w[0] = 4.2f;
@@ -130,14 +132,14 @@ public final class SwordNet {
 		final float[] kitPre = new float[NEW], terrPre = new float[NEW];
 		final float[] histLogits = new float[ActionSpace.TOTAL_LOGITS], seenLogits = new float[ActionSpace.TOTAL_LOGITS];
 		final float[] gruLogits = new float[ActionSpace.TOTAL_LOGITS], kitLogits = new float[ActionSpace.TOTAL_LOGITS];
-		final float[] terrLogits = new float[ActionSpace.TOTAL_LOGITS];
+		final float[] terrLogits = new float[ActionSpace.TOTAL_LOGITS], tacLogits = new float[ActionSpace.TOTAL_LOGITS];
 		final float[] arOut = new float[2], probs = new float[ActionSpace.TOTAL_LOGITS];
 		final int[] act = new int[ActionSpace.HEADS];
 		final float[] dBaseLogits = new float[ActionSpace.TOTAL_LOGITS];
 		final float[] dTop = new float[TOP], dTopPre = new float[TOP], dMoeRouterIn = new float[MOE_ROUTER_IN], dPtrIn = new float[PTR_IN];
 		final float[] dOld = new float[OLD], dNew = new float[NEW];
 		final float[] dKitCtx = new float[SlotEncoder.KIT_DIM], dKitTmp = new float[SlotEncoder.KIT_DIM];
-		final float[] dTerrH = new float[TERRAIN_DIM], dTerrTmp = new float[TERRAIN_DIM];
+		final float[] dTerrH = new float[TERRAIN_DIM], dTerrTmp = new float[TERRAIN_DIM], dTacH = new float[SlotEncoder.SLOT_DIM];
 		final float[] dCat = new float[CAT], dCatPart = new float[CAT], dCatGru = new float[CAT];
 		final float[] dH = new float[ObsMemory.GRU_HIDDEN], dHPart = new float[ObsMemory.GRU_HIDDEN], dWide = new float[64];
 		final float[] dP1 = new float[step.p1.length], dP2 = new float[step.p2.length];
@@ -236,7 +238,21 @@ public final class SwordNet {
 		sc.tacIn[13] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_FALLING];
 		sc.tacIn[14] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_ON_TARGET];
 		sc.tacIn[15] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_PITCH];
-		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.base, sc.slotCache);
+		// Stage 7 tactical cues (zero-init Net2Net rows 16..23 in ptrTac1): Hunger, Absorption, Odometry, Forward Rays, Pressure, Critical HP
+		sc.tacIn[16] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HUNGER];
+		sc.tacIn[17] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_ABSORPTION];
+		sc.tacIn[18] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_COS_YAW];
+		sc.tacIn[19] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_DIST];
+		sc.tacIn[20] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_CENTER];
+		sc.tacIn[21] = Math.max(vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_LEFT], vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_RIGHT]);
+		sc.tacIn[22] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_SINCE_HIT_TAKEN];
+		sc.tacIn[23] = Math.max(0f, 0.45f - hp) * 2.5f;
+		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.ownUsing, sc.base, sc.slotCache);
+		// Dedicated SMP tactical auxiliary head (zero-init Net2Net; adds PITCH-down pot/web & YAW-escape/F-totem cues without disturbing Pure Sword trunk!)
+		tacHeads.forward(sc.slotCache.tacH, 0, ws.tacLogits, 0);
+		for (int i = 0; i < ActionSpace.TOTAL_LOGITS; i++) {
+			if (i < HOTBAR_AT || i >= HOTBAR_AT + HOTBAR_SZ) sc.base[i] += ws.tacLogits[i];
+		}
 		System.arraycopy(sc.base, 0, sc.logits, 0, ActionSpace.TOTAL_LOGITS);
 	}
 
@@ -362,6 +378,7 @@ public final class SwordNet {
 		seenHeads.backward(seen, 0, ws.dBaseLogits, 0, null, 0, ws.grads);
 		kitHeads.backward(sc.slotCache.kitCtx, 0, ws.dBaseLogits, 0, ws.dKitCtx, 0, ws.grads);
 		terrHeads.backward(sc.terrH, 0, ws.dBaseLogits, 0, ws.dTerrH, 0, ws.grads);
+		tacHeads.backward(sc.slotCache.tacH, 0, ws.dBaseLogits, 0, ws.dTacH, 0, ws.grads);
 		if (gruEnabled) gruHeads.backward(sc.hOut, 0, ws.dBaseLogits, 0, ws.dH, 0, ws.grads);
 		else Arrays.fill(ws.dH, 0f);
 
@@ -434,7 +451,7 @@ public final class SwordNet {
 
 	private void backwardPointerTop(Workspace ws, StepCache sc) {
 		Arrays.fill(ws.dPtrIn, 0f);
-		slotEncoder.backwardPointerTop(sc.ptrIn, sc.tacIn, ws.dLogits, sc.slotCache, ws.slotScratch, ws.dPtrIn, ws.grads);
+		slotEncoder.backwardPointerTop(sc.ptrIn, sc.tacIn, ws.dLogits, ws.dTacH, sc.slotCache, ws.slotScratch, ws.dPtrIn, ws.grads);
 		for (int i = 0; i < TOP; i++) ws.dTop[i] += ws.dPtrIn[i];
 		for (int i = 0; i < SlotEncoder.KIT_DIM; i++) ws.dKitCtx[i] += ws.dPtrIn[TOP + i];
 	}
@@ -457,12 +474,17 @@ public final class SwordNet {
 		}
 	}
 
+	/** True for pure SMP tactical/item/terrain modules (updated safely during SMP MoveSearch without disturbing 52-0 Pure Sword CNN/trunk/heads). */
+	public static boolean isSmpModuleParam(String name) {
+		return name.startsWith("slot.") || name.startsWith("kit.")
+				|| name.startsWith("terr.") || name.startsWith("tac.")
+				|| name.startsWith("ar.use.") || name.startsWith("use.");
+	}
+
 	/** Marks all newly added SMP/MoE/Slot/Terrain parameters as born at {@code adamStep} after Net2Net surgery. */
 	public void markSmpBorn(long adamStep) {
 		for (Param p : params.params()) {
-			if (p.name.startsWith("slot.") || p.name.startsWith("kit.")
-					|| p.name.startsWith("terr.") || p.name.startsWith("moe.")
-					|| p.name.startsWith("ar.use.") || p.name.startsWith("use.")) {
+			if (isSmpModuleParam(p.name) || p.name.startsWith("moe.")) {
 				p.bornAt = adamStep;
 			}
 		}

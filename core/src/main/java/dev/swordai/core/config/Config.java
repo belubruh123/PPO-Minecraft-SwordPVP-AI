@@ -5,8 +5,8 @@ package dev.swordai.core.config;
  * Only real user-facing game/arena settings live here — no rule toggles or reward knobs.
  */
 public final class Config {
-	public static final int CURRENT_VERSION = 64;
-	public static final int MIN_ARENA_RADIUS = 20;
+	public static final int CURRENT_VERSION = 65;
+	public static final int MIN_ARENA_RADIUS = 24;
 
 	public int configVersion = CURRENT_VERSION;
 	/** Vertical field of view the game is held at while the agent plays. */

@@ -16,7 +16,7 @@ import net.minecraft.world.InteractionHand;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.player.*;
-import net.minecraft.world.entity.projectile.throwableitemprojectile.AbstractThrownPotion;
+import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrowableItemProjectile;
 import net.minecraft.world.item.*;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
@@ -31,6 +31,7 @@ import java.util.*;
 public final class ArenaServer {
 	public static final String BOT_NAME = "SwordBot";
 	private static final ItemStack SHIELD_PROBE = new ItemStack(Items.SHIELD);
+	private static final ItemStack PEARL_PROBE = new ItemStack(Items.ENDER_PEARL);
 	private static volatile Truth truth = Truth.INACTIVE;
 	private static ArenaServer active;
 	private static Arena standing;
@@ -53,6 +54,7 @@ public final class ArenaServer {
 	private int ticksWithoutBot, episodeId, hopId;
 	private SparPilot activePilot;
 	private EpisodePlan.KitMode activeKit = EpisodePlan.KitMode.SWORD_ONLY;
+	private boolean activeNaturalRegen;
 	private double[] pendingScene;
 	private EpisodePlan pendingPlan;
 	private boolean idle = true;
@@ -71,6 +73,7 @@ public final class ArenaServer {
 	}
 	public static Truth truth() { return truth; }
 	public static void setInverseDynamics(InverseDynamics idm) { if (active != null) active.sparBot.setInverseDynamics(idm); }
+	public static void notePlacedWeb(net.minecraft.core.BlockPos pos) { if (active != null && pos != null) active.arena.noteWeb(pos); }
 
 	public static void start(MinecraftServer server, UUID agentId, Config cfg) {
 		if (active != null) active.shutdown(null);
@@ -164,7 +167,11 @@ public final class ArenaServer {
 		ServerPlayer agent = s.server.getPlayerList().getPlayer(s.agentId); if (agent == null) return;
 		if (plan.seed != 0L) s.rng.setSeed(plan.seed);
 		s.activePilot = plan.pilot;
+		EpisodePlan.KitMode prevKit = s.activeKit;
 		s.activeKit = plan.kitMode != null ? plan.kitMode : EpisodePlan.KitMode.SWORD_ONLY;
+		s.activeNaturalRegen = s.activeKit == EpisodePlan.KitMode.SMP_FULL && plan.naturalRegen;
+		s.arena.level.getGameRules().set(GameRules.NATURAL_HEALTH_REGENERATION, s.activeNaturalRegen, s.server);
+		if (prevKit == EpisodePlan.KitMode.SMP_FULL || s.activeKit == EpisodePlan.KitMode.SMP_FULL) s.arena.clearWebs();
 		s.arena.setTerraced(plan.terraced && plan.scene == null);
 		if (s.activePilot != null) { s.activePilot.reset(); s.activePilot.setLag(plan.botLag); }
 		else {
@@ -174,10 +181,10 @@ public final class ArenaServer {
 		KnockbackLag.set(s.bot, plan.botPing, 1f);
 		KnockbackLag.setAgent(agent, plan.agentKnockLag);
 		s.setIdleNow(false);
-		// Remove any mid-air splash potions left over from the previous round.
-		AABB arenaBox = new AABB(s.arena.centerX - s.arena.radius - 4, s.arena.floorY - 6, s.arena.centerZ - s.arena.radius - 4,
-				s.arena.centerX + s.arena.radius + 4, s.arena.floorY + 24, s.arena.centerZ + s.arena.radius + 4);
-		for (AbstractThrownPotion pot : s.arena.level.getEntitiesOfClass(AbstractThrownPotion.class, arenaBox)) pot.discard();
+		// Remove any mid-air splash potions or ender pearls left over from the previous round.
+		AABB arenaBox = new AABB(s.arena.centerX - s.arena.radius - 6, s.arena.floorY - 6, s.arena.centerZ - s.arena.radius - 6,
+				s.arena.centerX + s.arena.radius + 6, s.arena.floorY + 32, s.arena.centerZ + s.arena.radius + 6);
+		for (ThrowableItemProjectile proj : s.arena.level.getEntitiesOfClass(ThrowableItemProjectile.class, arenaBox)) proj.discard();
 
 		double span = s.arena.radius * 0.35;
 		double ax = s.arena.centerX + (s.rng.nextDouble() * 2 - 1) * span;
@@ -287,14 +294,18 @@ public final class ArenaServer {
 	}
 
 	private void upkeep(ServerPlayer p) {
-		p.getFoodData().setFoodLevel(20); p.getFoodData().setSaturation(5f);
+		if (!activeNaturalRegen) {
+			p.getFoodData().setFoodLevel(20); p.getFoodData().setSaturation(5f);
+		} else if (p.getFoodData().getFoodLevel() < 6) {
+			p.getFoodData().setFoodLevel(6);
+		}
 		if (p.getY() < arena.floorY - 4) p.teleportTo(arena.level, arena.centerX, arena.surfaceY(arena.centerX, arena.centerZ), arena.centerZ, Set.of(), p.getYRot(), 0f, true);
 	}
 
 	/**
-	 * Equips either pure Sword-only or SMP Phase 1 (Sword + Axe + Shield + 3 Golden Apples),
-	 * shuffling hotbar slots 0..8 when {@code randomSlots} is true so the AlphaStar Pointer Head
-	 * learns true order-invariant item selection across any layout.
+	 * Equips Pure Sword, SMP Phase 1 (Sword/Axe/Shield/Gaps/Pots), or Stage 7 SMP_FULL
+	 * (+3 Ender Pearls, +3 Cobwebs, +1 Totem of Undying, +Steak/Swiftness), shuffling hotbar
+	 * slots 0..8 when {@code randomSlots} is true so the AlphaStar Pointer Head stays strictly order-invariant.
 	 */
 	private void equip(ServerPlayer p, EpisodePlan.KitMode kit, boolean randomSlots, Random r) {
 		Inventory inv = p.getInventory();
@@ -314,7 +325,27 @@ public final class ArenaServer {
 		int swordSlot = slots[0];
 		inv.setItem(swordSlot, sword);
 
-		if (kit == EpisodePlan.KitMode.SMP_PHASE1) {
+		if (kit == EpisodePlan.KitMode.SMP_FULL) {
+			inv.setItem(slots[1], kitItem(Items.DIAMOND_AXE));
+			inv.setItem(slots[2], new ItemStack(Items.GOLDEN_APPLE, 3));
+			inv.setItem(slots[3], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			inv.setItem(slots[4], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			inv.setItem(slots[5], new ItemStack(Items.ENDER_PEARL, 3));
+			inv.setItem(slots[6], new ItemStack(Items.COBWEB, 3));
+			inv.setItem(slots[7], activeNaturalRegen
+					? new ItemStack(Items.COOKED_BEEF, 4)
+					: PotionContents.createItemStack(Items.SPLASH_POTION, Potions.SWIFTNESS));
+			ItemStack shield = kitItem(Items.SHIELD);
+			ItemStack totem = new ItemStack(Items.TOTEM_OF_UNDYING);
+			if (!randomSlots || r.nextFloat() < 0.80f) {
+				p.setItemInHand(InteractionHand.OFF_HAND, shield);
+				inv.setItem(slots[8], totem);
+			} else {
+				p.setItemInHand(InteractionHand.OFF_HAND, totem);
+				inv.setItem(slots[8], shield);
+			}
+			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.65f) ? swordSlot : slots[1 + r.nextInt(8)]);
+		} else if (kit == EpisodePlan.KitMode.SMP_PHASE1) {
 			inv.setItem(slots[1], kitItem(Items.DIAMOND_AXE));
 			inv.setItem(slots[2], new ItemStack(Items.GOLDEN_APPLE, 3));
 			inv.setItem(slots[3], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
@@ -358,6 +389,7 @@ public final class ArenaServer {
 		p.hurtTime = 0;
 		p.resetFallDistance();
 		p.getCooldowns().removeCooldown(p.getCooldowns().getCooldownGroup(SHIELD_PROBE));
+		p.getCooldowns().removeCooldown(p.getCooldowns().getCooldownGroup(PEARL_PROBE));
 	}
 
 	private void publish() {
@@ -367,7 +399,7 @@ public final class ArenaServer {
 		float botShCd = bot != null ? InventoryObs.shieldCooldown(bot) : 0f;
 		boolean agShUp = agent != null && agent.isBlocking();
 		float agShCd = agent != null ? InventoryObs.shieldCooldown(agent) : 0f;
-		boolean hasSh = activeKit == EpisodePlan.KitMode.SMP_PHASE1;
+		boolean hasSh = activeKit != EpisodePlan.KitMode.SWORD_ONLY;
 		float botEffHp = bot == null ? 0f : (bot.getHealth() + bot.getAbsorptionAmount());
 		truth = new Truth(true, bot != null, bot == null ? null : bot.getUUID(), episodeId, hopId,
 				arena.centerX, arena.floorY, arena.centerZ, arena.radius,

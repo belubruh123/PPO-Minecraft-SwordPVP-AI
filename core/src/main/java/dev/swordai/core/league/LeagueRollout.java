@@ -35,6 +35,8 @@ public final class LeagueRollout {
 
 	public final float[] advantage;
 	public final float[] returns;
+	/** AlphaStar Upgoing Policy Update (UPGO) non-negative advantage for long-horizon multi-step credit assignment. */
+	public final float[] upgoAdv;
 
 	private int size;
 
@@ -60,6 +62,7 @@ public final class LeagueRollout {
 		this.styleWeight = new float[capacity];
 		this.advantage = new float[capacity];
 		this.returns = new float[capacity];
+		this.upgoAdv = new float[capacity];
 	}
 
 	public int size() { return size; }
@@ -104,6 +107,7 @@ public final class LeagueRollout {
 
 	public void computeGae(float lastValue, float gamma, float lambda) {
 		float gae = 0f;
+		float upgoG = lastValue;
 		for (int t = size - 1; t >= 0; t--) {
 			float nextVal = done[t] ? 0f : (t + 1 < size ? value[t + 1] : lastValue);
 			float nonTerm = done[t] ? 0f : 1f;
@@ -111,6 +115,11 @@ public final class LeagueRollout {
 			gae = delta + gamma * lambda * nonTerm * gae;
 			advantage[t] = gae;
 			returns[t] = gae + value[t];
+			// AlphaStar UPGO (Vinyals et al., Nature 2019): bootstrap from V whenever next step did worse than V,
+			// so positive multi-step sequences (Web/Pearl -> heal -> KO) propagate credit without punishing later mistakes.
+			float nextUpgo = done[t] ? 0f : (t + 1 < size ? (upgoG >= nextVal ? upgoG : nextVal) : lastValue);
+			upgoG = reward[t] + gamma * nextUpgo;
+			upgoAdv[t] = Math.max(0f, upgoG - value[t]);
 		}
 	}
 }

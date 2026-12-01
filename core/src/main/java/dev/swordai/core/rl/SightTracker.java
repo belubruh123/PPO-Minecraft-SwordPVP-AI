@@ -24,6 +24,9 @@ public final class SightTracker {
 	private static final float SIDE_DEADBAND = 0.03f;
 	/** "How long ago" saturates after this many ticks (0.4 s, matching close pass-through recovery). */
 	private static final float SINCE_SEEN_TICKS = 8f;
+	/** Visual Odometry memory clock (5.0 s, spans turn-around escapes & post-pearl reheal re-acquisition). */
+	private static final float MEM_AGE_TICKS = 100f;
+	private static final float MEM_DIST_SCALE = 24f;
 	/** Turned-since values are scaled so a typical correction is around one. */
 	private static final float TURN_SCALE_DEG = 20f;
 	private static final float LATE_EPSILON_DEG = 0.01f;
@@ -32,6 +35,7 @@ public final class SightTracker {
 	private final float[] previous = new float[ObsSpec.STATS];
 	private final float[] lastRaw = new float[ObsSpec.STATS];
 	private final float[] point = new float[2];
+	private final float[] memView = new float[3];
 	private float lastRawYaw;
 	private float lastRawPitch;
 	private boolean hasLast;
@@ -41,6 +45,10 @@ public final class SightTracker {
 	private int lastSeenSide;
 	private int lastSeenUp;
 	private int ticksSinceSeen = Integer.MAX_VALUE / 2;
+	// Human-pure monocular Visual Odometry Compass (pixels + own motion/camera only; zero ground truth!)
+	private boolean hasMem;
+	private float memDx, memDz;
+	private float memSinYaw, memCosYaw, memDist;
 
 	/** Start of an episode: no previous frame, no memory. */
 	public void reset() {
@@ -48,6 +56,8 @@ public final class SightTracker {
 		lastSeenSide = 0;
 		lastSeenUp = 0;
 		ticksSinceSeen = Integer.MAX_VALUE / 2;
+		hasMem = false;
+		memDx = memDz = memSinYaw = memCosYaw = memDist = 0f;
 		Arrays.fill(current, 0f);
 		Arrays.fill(previous, 0f);
 	}
@@ -59,14 +69,16 @@ public final class SightTracker {
 		ticksSinceSeen = 0;
 	}
 
-	/**
-	 * Feeds one decision's worth of vision.
-	 *
-	 * @param raw        statistics measured on the newest frame
-	 * @param frameYaw   where the camera pointed when that frame was rendered
-	 * @param yawNow     where the camera points at this moment
-	 */
+	/** Legacy overload without horizontal displacement (assumes zero self-translation). */
 	public void update(float[] raw, float frameYaw, float framePitch, float yawNow, float pitchNow) {
+		update(raw, frameYaw, framePitch, yawNow, pitchNow, 0f, 0f);
+	}
+
+	/**
+	 * Feeds one decision's worth of vision plus own horizontal world displacement {@code (ownDx, ownDz)}
+	 * for dead-reckoned visual odometry when turned away or post-pearl.
+	 */
+	public void update(float[] raw, float frameYaw, float framePitch, float yawNow, float pitchNow, float ownDx, float ownDz) {
 		turnedYaw = ViewGeometry.wrapDegrees(yawNow - frameYaw);
 		turnedPitch = pitchNow - framePitch;
 
@@ -92,8 +104,45 @@ public final class SightTracker {
 			if (Math.abs(y) > SIDE_DEADBAND) {
 				lastSeenUp = y > 0f ? 1 : -1;
 			}
-		} else if (ticksSinceSeen < Integer.MAX_VALUE / 2) {
-			ticksSinceSeen++;
+			// Monocular pinhole distance from apparent player height + screen-X bearing -> relative world (memDx, memDz).
+			float h = Math.max(0.02f, current[ObsSpec.ST_TOP] - current[ObsSpec.ST_BOTTOM]);
+			float estDist = Math.max(0.5f, Math.min(36f, ViewGeometry.apparentSize(1.8f, 1f) / h));
+			double tanB = x * ViewGeometry.tanHalfFov();
+			double invNorm = 1.0 / Math.sqrt(1.0 + tanB * tanB);
+			double f = estDist * invNorm;
+			double r = f * tanB;
+			double rad = Math.toRadians(yawNow);
+			double sy = Math.sin(rad), cy = Math.cos(rad);
+			memDx = (float) (-cy * r - sy * f);
+			memDz = (float) (-sy * r + cy * f);
+			hasMem = true;
+		} else {
+			if (ticksSinceSeen < Integer.MAX_VALUE / 2) {
+				ticksSinceSeen++;
+			}
+			if (hasMem) {
+				memDx -= ownDx;
+				memDz -= ownDz;
+			}
+		}
+
+		if (hasMem) {
+			ViewGeometry.toYawFrame(memDx, 0.0, memDz, yawNow, memView);
+			float r = memView[0], f = memView[2];
+			float len = (float) Math.hypot(r, f);
+			if (len > 1e-4f) {
+				memSinYaw = r / len;
+				memCosYaw = f / len;
+				memDist = Math.min(1f, len / MEM_DIST_SCALE);
+			} else {
+				memSinYaw = 0f;
+				memCosYaw = 1f;
+				memDist = 0f;
+			}
+		} else {
+			memSinYaw = 0f;
+			memCosYaw = 0f;
+			memDist = 0f;
 		}
 	}
 
@@ -146,6 +195,10 @@ public final class SightTracker {
 		ObsBuilder.writeScalar(vec, ObsSpec.SC_LAST_SEEN_SIDE, lastSeenSide);
 		ObsBuilder.writeScalar(vec, ObsSpec.SC_LAST_SEEN_UP, lastSeenUp);
 		ObsBuilder.writeScalar(vec, ObsSpec.SC_SINCE_SEEN, Math.min(1f, ticksSinceSeen / SINCE_SEEN_TICKS));
+		ObsBuilder.writeScalar(vec, ObsSpec.SC_MEM_SIN_YAW, memSinYaw);
+		ObsBuilder.writeScalar(vec, ObsSpec.SC_MEM_COS_YAW, memCosYaw);
+		ObsBuilder.writeScalar(vec, ObsSpec.SC_MEM_DIST, memDist);
+		ObsBuilder.writeScalar(vec, ObsSpec.SC_MEM_AGE, hasMem ? Math.min(1f, ticksSinceSeen / MEM_AGE_TICKS) : 1f);
 	}
 
 	/** True when the camera has moved since the frame in use was taken. */

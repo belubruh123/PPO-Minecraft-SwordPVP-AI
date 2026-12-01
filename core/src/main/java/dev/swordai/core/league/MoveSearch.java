@@ -4,9 +4,13 @@ import dev.swordai.core.rl.*;
 
 import java.util.*;
 
-/** AlphaZero-style arena outcome search + key-moment scene pool (Sword + SMP Shield/Axe/Gap/DrawSword macros). */
+/** AlphaZero-style arena outcome search + key-moment scene pool (Sword + Stage 6/7 SMP Shield/Axe/Gap/Pot/Pearl/Web/Totem macros). */
 public final class MoveSearch {
-	public enum Kind { AFTER_PUNISH_CRIT, COMBO_START, HOLD_COMBO, COUNTER_CRIT, OPP_SHIELD_UP, LOW_HP_GAP, DRAW_SWORD }
+	public enum Kind {
+		AFTER_PUNISH_CRIT, COMBO_START, HOLD_COMBO, COUNTER_CRIT,
+		OPP_SHIELD_UP, LOW_HP_GAP, DRAW_SWORD,
+		LOW_HP_PEARL_ESCAPE, LOW_HP_WEB_TRAP, CRITICAL_RE_TOTEM
+	}
 
 	/** Supervised heads on Pure Sword moments (never disturbs YAW/PITCH aim). */
 	public static final int SUPERVISE_HEADS = HumanImitation.HumanPolicy.STYLE_HEADS
@@ -22,11 +26,14 @@ public final class MoveSearch {
 		WAIT_DEFLECT(0, 0, 0, 0, 0, 4),
 		S_FLY_OUT(2, 0, 0, 1, 1, 4),
 		UPPERCUT_CHASE(1, 0, 1, 1, 1, 6),
-		// SMP Phase 1 macros (only tested when kit contains the required item; evaluated purely by arena dmg/KO outcome)
+		// SMP Phase 1 + Stage 7 macros (only tested when kit contains the required item; evaluated purely by arena dmg/KO outcome)
 		RAISE_SHIELD(2, 0, 0, 0, 0, 12),
 		AXE_BREAK_SWORD_CRIT(1, 0, 1, 0, 1, 22),
 		BACK_AND_EAT_GAP(2, 0, 0, 1, 0, 52),
-		SPLASH_HEAL_POT(2, 0, 0, 0, 0, 12);
+		SPLASH_HEAL_POT(2, 0, 0, 0, 0, 12),
+		PEARL_ESCAPE_REHEAL(1, 0, 1, 1, 0, 60),
+		WEB_TRAP_AND_HEAL(2, 0, 0, 1, 0, 56),
+		RE_TOTEM_OFFHAND(2, 0, 0, 0, 0, 10);
 
 		public final int forward, strafe, sprint, jump, attack, macroTicks;
 		Candidate(int f, int st, int sp, int j, int a, int mt) {
@@ -34,12 +41,22 @@ public final class MoveSearch {
 		}
 
 		public boolean isSmpMacro() {
-			return this == RAISE_SHIELD || this == AXE_BREAK_SWORD_CRIT || this == BACK_AND_EAT_GAP || this == SPLASH_HEAL_POT;
+			return this == RAISE_SHIELD || this == AXE_BREAK_SWORD_CRIT || this == BACK_AND_EAT_GAP
+					|| this == SPLASH_HEAL_POT || this == PEARL_ESCAPE_REHEAL || this == WEB_TRAP_AND_HEAL || this == RE_TOTEM_OFFHAND;
 		}
 
 		/** Legacy sword-only helper (no item slots). */
 		public void apply(int[] action, int tick, boolean canHit, boolean falling) {
-			apply(action, tick, canHit, canHit, falling, -1, -1, -1, -1, -1, false, false, false, true, false, false, 0f, -1);
+			apply(action, tick, canHit, canHit, falling, -1, -1, -1, -1, -1, -1, -1, -1,
+					false, false, false, false, true, false, false, false, false, 0f, -1, 1f);
+		}
+
+		/** Stage 6 overload (no Pearl/Web/Totem). */
+		public void apply(int[] action, int tick, boolean canHit, boolean inReachAimed, boolean falling,
+				int curSlot, int swordSlot, int axeSlot, int gapSlot, int healPotSlot, boolean hasShield, boolean oppShieldUp,
+				boolean seenOppUsing, boolean facingEnemy, boolean gapDone, boolean potDone, float myPitchDeg, int awayYawBin) {
+			apply(action, tick, canHit, inReachAimed, falling, curSlot, swordSlot, axeSlot, gapSlot, healPotSlot,
+					-1, -1, -1, hasShield, false, oppShieldUp, seenOppUsing, facingEnemy, gapDone, potDone, false, false, myPitchDeg, awayYawBin, 1f);
 		}
 
 		/** Helper returning Target-Item Pointer action (1..9 = desired item slot; 0 only when no trained slot known). */
@@ -49,17 +66,109 @@ public final class MoveSearch {
 		}
 
 		/**
-		 * Applies macro on movement/item heads (leaves aim untouched except escape-turn during BACK_AND_EAT_GAP
-		 * and foot-splash pitch-down during SPLASH_HEAL_POT). Emits Target-Item Pointer slot IDs (1..9) on every tick!
+		 * Applies macro on movement/item heads (leaves aim untouched except escape-turn during BACK_AND_EAT_GAP/PEARL_ESCAPE,
+		 * pitch-down during SPLASH_HEAL_POT/WEB_TRAP, and pitch-up arc during PEARL_ESCAPE). Emits Target-Item Pointer slot IDs (1..9) on every tick!
 		 */
 		public void apply(int[] action, int tick, boolean canHit, boolean inReachAimed, boolean falling,
-				int curSlot, int swordSlot, int axeSlot, int gapSlot, int healPotSlot, boolean hasShield, boolean oppShieldUp,
-				boolean seenOppUsing, boolean facingEnemy, boolean gapDone, boolean potDone, float myPitchDeg, int awayYawBin) {
+				int curSlot, int swordSlot, int axeSlot, int gapSlot, int healPotSlot,
+				int pearlSlot, int webSlot, int totemSlot,
+				boolean hasShield, boolean hasOffhandTotem, boolean oppShieldUp,
+				boolean seenOppUsing, boolean facingEnemy, boolean gapDone, boolean potDone,
+				boolean pearlDone, boolean webDone, float myPitchDeg, int awayYawBin, float rayAhead) {
 			if (forward < 0) return;
 			action[ActionSpace.USE_ITEM] = 0;
 			action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
 			action[ActionSpace.OFFHAND_SWAP] = 0;
 			action[ActionSpace.INVENTORY] = 0;
+
+			if (this == RE_TOTEM_OFFHAND) {
+				action[ActionSpace.FORWARD] = 2;
+				action[ActionSpace.STRAFE] = 0;
+				action[ActionSpace.SPRINT] = 0;
+				action[ActionSpace.JUMP] = 0;
+				action[ActionSpace.ATTACK] = 0;
+				if (!hasOffhandTotem && totemSlot >= 0) {
+					if (curSlot != totemSlot) {
+						action[ActionSpace.HOTBAR_SLOT] = totemSlot + 1;
+					} else {
+						action[ActionSpace.HOTBAR_SLOT] = totemSlot + 1;
+						action[ActionSpace.OFFHAND_SWAP] = 1;
+					}
+				} else {
+					action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
+				}
+				return;
+			}
+			if (this == PEARL_ESCAPE_REHEAL) {
+				if (!pearlDone && pearlSlot >= 0) {
+					action[ActionSpace.HOTBAR_SLOT] = pearlSlot + 1;
+					if (awayYawBin >= 0) action[ActionSpace.YAW] = awayYawBin;
+					// Pitch cleanly to -20 deg for a long open-air escape arc; throw ONLY when facing away & clear ahead (>= 8 blocks)!
+					action[ActionSpace.PITCH] = InverseDynamics.nearestBin(-20f - myPitchDeg, ActionSpace.PITCH_BINS);
+					action[ActionSpace.FORWARD] = facingEnemy ? 2 : 1;
+					action[ActionSpace.STRAFE] = 0;
+					action[ActionSpace.SPRINT] = facingEnemy ? 0 : 1;
+					action[ActionSpace.JUMP] = 0;
+					action[ActionSpace.ATTACK] = 0;
+					boolean clearEscape = !facingEnemy && rayAhead >= 0.25f && myPitchDeg <= -8f && myPitchDeg >= -40f;
+					action[ActionSpace.USE_ITEM] = (curSlot == pearlSlot && clearEscape) ? 1 : 0;
+					return;
+				}
+				// After pearling away -> eat Golden Apple (or Splash Heal Pot if no gap), then draw Sword!
+				if (!gapDone && gapSlot >= 0) {
+					action[ActionSpace.HOTBAR_SLOT] = gapSlot + 1;
+					action[ActionSpace.FORWARD] = facingEnemy ? 2 : 1;
+					action[ActionSpace.STRAFE] = 0;
+					action[ActionSpace.SPRINT] = 0;
+					action[ActionSpace.JUMP] = 0;
+					action[ActionSpace.ATTACK] = 0;
+					action[ActionSpace.USE_ITEM] = (curSlot == gapSlot) ? 1 : 0;
+					return;
+				}
+				action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
+				action[ActionSpace.FORWARD] = 1;
+				action[ActionSpace.SPRINT] = 1;
+				action[ActionSpace.ATTACK] = (swordSlot < 0 || curSlot == swordSlot) && canHit ? 1 : 0;
+				return;
+			}
+			if (this == WEB_TRAP_AND_HEAL) {
+				if (!webDone && webSlot >= 0 && tick < 10) {
+					// Look down toward enemy's feet (~42 deg), select Cobweb, place it!
+					action[ActionSpace.HOTBAR_SLOT] = webSlot + 1;
+					action[ActionSpace.PITCH] = InverseDynamics.nearestBin(42f - myPitchDeg, ActionSpace.PITCH_BINS);
+					action[ActionSpace.FORWARD] = 2;
+					action[ActionSpace.STRAFE] = 0;
+					action[ActionSpace.SPRINT] = 0;
+					action[ActionSpace.JUMP] = 0;
+					action[ActionSpace.ATTACK] = 0;
+					action[ActionSpace.USE_ITEM] = (curSlot == webSlot && myPitchDeg >= 25f) ? 1 : 0;
+					return;
+				}
+				// Web placed -> sprint-jump back/away then eat Gap!
+				if (!gapDone && gapSlot >= 0) {
+					action[ActionSpace.HOTBAR_SLOT] = gapSlot + 1;
+					if (tick < 16 && awayYawBin >= 0) {
+						action[ActionSpace.YAW] = awayYawBin;
+						action[ActionSpace.PITCH] = InverseDynamics.nearestBin(-myPitchDeg, ActionSpace.PITCH_BINS);
+						action[ActionSpace.FORWARD] = 1;
+						action[ActionSpace.SPRINT] = 1;
+						action[ActionSpace.JUMP] = (tick % 3 == 0) ? 1 : 0;
+						action[ActionSpace.ATTACK] = 0;
+					} else {
+						action[ActionSpace.FORWARD] = facingEnemy ? 2 : 1;
+						action[ActionSpace.SPRINT] = 0;
+						action[ActionSpace.JUMP] = 0;
+						action[ActionSpace.ATTACK] = 0;
+						action[ActionSpace.USE_ITEM] = (curSlot == gapSlot) ? 1 : 0;
+					}
+					return;
+				}
+				action[ActionSpace.HOTBAR_SLOT] = ptr(swordSlot, curSlot);
+				action[ActionSpace.FORWARD] = 1;
+				action[ActionSpace.SPRINT] = 1;
+				action[ActionSpace.ATTACK] = (swordSlot < 0 || curSlot == swordSlot) && canHit ? 1 : 0;
+				return;
+			}
 
 			if (this == RAISE_SHIELD) {
 				action[ActionSpace.FORWARD] = tick < 2 ? 2 : 0;
@@ -173,11 +282,12 @@ public final class MoveSearch {
 	public static final class Moment {
 		public final Kind kind;
 		public final boolean smpKit;
+		public final boolean fullSmpKit;
 		public final double[] arenaState;
 		public final byte[] peri, fovea;
 		public final float[] vec, slots, terrain, hist, seen, hPrev;
-		Moment(Kind kind, boolean smpKit, double[] state, Obs obs, float[] histIn, float[] seenIn, float[] hIn) {
-			this.kind = kind; this.smpKit = smpKit; this.arenaState = state.clone();
+		Moment(Kind kind, boolean smpKit, boolean fullSmpKit, double[] state, Obs obs, float[] histIn, float[] seenIn, float[] hIn) {
+			this.kind = kind; this.smpKit = smpKit; this.fullSmpKit = fullSmpKit; this.arenaState = state.clone();
 			this.peri = obs.peri.clone(); this.fovea = obs.fovea.clone(); this.vec = obs.vec.clone();
 			this.slots = obs.slots.clone(); this.terrain = obs.terrain.clone();
 			this.hist = histIn.clone(); this.seen = seenIn.clone(); this.hPrev = hIn.clone();
@@ -229,9 +339,18 @@ public final class MoveSearch {
 				};
 			}
 			if (m.kind == Kind.LOW_HP_GAP) {
-				return new Candidate[] {
-						Candidate.CURRENT_POLICY, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP, Candidate.RAISE_SHIELD, Candidate.S_FLY_OUT
-				};
+				return m.fullSmpKit
+						? new Candidate[] { Candidate.CURRENT_POLICY, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP, Candidate.WEB_TRAP_AND_HEAL, Candidate.PEARL_ESCAPE_REHEAL }
+						: new Candidate[] { Candidate.CURRENT_POLICY, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP, Candidate.RAISE_SHIELD, Candidate.S_FLY_OUT };
+			}
+			if (m.kind == Kind.LOW_HP_PEARL_ESCAPE) {
+				return new Candidate[] { Candidate.CURRENT_POLICY, Candidate.PEARL_ESCAPE_REHEAL, Candidate.SPLASH_HEAL_POT, Candidate.BACK_AND_EAT_GAP };
+			}
+			if (m.kind == Kind.LOW_HP_WEB_TRAP) {
+				return new Candidate[] { Candidate.CURRENT_POLICY, Candidate.WEB_TRAP_AND_HEAL, Candidate.BACK_AND_EAT_GAP, Candidate.RAISE_SHIELD };
+			}
+			if (m.kind == Kind.CRITICAL_RE_TOTEM) {
+				return new Candidate[] { Candidate.CURRENT_POLICY, Candidate.RE_TOTEM_OFFHAND, Candidate.PEARL_ESCAPE_REHEAL, Candidate.SPLASH_HEAL_POT };
 			}
 			if (m.kind == Kind.DRAW_SWORD) {
 				return new Candidate[] {
@@ -245,7 +364,9 @@ public final class MoveSearch {
 		}
 
 		public int rolloutTicks() {
-			return currentCandidate() == Candidate.BACK_AND_EAT_GAP ? GAP_ROLLOUT_TICKS : ROLLOUT_TICKS;
+			Candidate c = currentCandidate();
+			return (c == Candidate.BACK_AND_EAT_GAP || c == Candidate.PEARL_ESCAPE_REHEAL || c == Candidate.WEB_TRAP_AND_HEAL)
+					? GAP_ROLLOUT_TICKS : ROLLOUT_TICKS;
 		}
 		public boolean finished() { return ci >= cands.length; }
 		public Candidate currentCandidate() { return cands[Math.min(ci, cands.length - 1)]; }
@@ -268,8 +389,10 @@ public final class MoveSearch {
 			boolean skipWaitTick0 = (tick == 0 && c == Candidate.AXE_BREAK_SWORD_CRIT && !switchedSlot && a[ActionSpace.ATTACK] == 0);
 			boolean take = (tick == 0 && !skipWaitTick0)
 					|| switchedSlot
+					|| a[ActionSpace.OFFHAND_SWAP] == 1
 					|| (c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.ATTACK] == 1)
-					|| (c == Candidate.SPLASH_HEAL_POT && (tick == 1 || tick == 2 || a[ActionSpace.USE_ITEM] == 1))
+					|| ((c == Candidate.SPLASH_HEAL_POT || c == Candidate.WEB_TRAP_AND_HEAL || c == Candidate.PEARL_ESCAPE_REHEAL)
+							&& (tick == 1 || tick == 2 || a[ActionSpace.USE_ITEM] == 1))
 					|| (a[ActionSpace.USE_ITEM] == 1 && (tick == 2 || tick == 6 || tick == 14 || tick == 24));
 			if (!take) return;
 			int k = kfCount[ci]++;
@@ -281,11 +404,22 @@ public final class MoveSearch {
 			kfHist[ci][k] = histIn.clone();
 			kfSeen[ci][k] = seenIn.clone();
 			kfHPrev[ci][k] = hIn.clone();
-			boolean smpMoment = moment.smpKit && (moment.kind == Kind.OPP_SHIELD_UP || moment.kind == Kind.LOW_HP_GAP || moment.kind == Kind.DRAW_SWORD);
+			boolean smpMoment = moment.smpKit && moment.kind.ordinal() >= Kind.OPP_SHIELD_UP.ordinal();
 			int mask;
 			if (smpMoment) {
 				mask = SMP_ITEM_HEADS;
-				if (c == Candidate.BACK_AND_EAT_GAP) mask |= (1 << ActionSpace.FORWARD);
+				if (c == Candidate.BACK_AND_EAT_GAP || c == Candidate.PEARL_ESCAPE_REHEAL || c == Candidate.WEB_TRAP_AND_HEAL) {
+					mask |= (1 << ActionSpace.FORWARD);
+				}
+				if (c == Candidate.PEARL_ESCAPE_REHEAL) {
+					mask |= (1 << ActionSpace.YAW) | (1 << ActionSpace.PITCH);
+				}
+				if (c == Candidate.WEB_TRAP_AND_HEAL) {
+					mask |= (1 << ActionSpace.PITCH);
+				}
+				if (c == Candidate.RE_TOTEM_OFFHAND) {
+					mask |= (1 << ActionSpace.OFFHAND_SWAP);
+				}
 				if (c == Candidate.AXE_BREAK_SWORD_CRIT && a[ActionSpace.ATTACK] == 1) mask |= (1 << ActionSpace.ATTACK);
 				if (c == Candidate.SPLASH_HEAL_POT && (!potDone || a[ActionSpace.USE_ITEM] == 1)) mask |= (1 << ActionSpace.PITCH);
 			} else {
@@ -339,25 +473,37 @@ public final class MoveSearch {
 	private final long[] kindWins = new long[Kind.values().length];
 
 	public void recordMoment(Kind kind, double[] state, Obs obs, float[] histIn, float[] seenIn, float[] hIn) {
-		recordMoment(kind, false, state, obs, histIn, seenIn, hIn);
+		recordMoment(kind, false, false, state, obs, histIn, seenIn, hIn);
 	}
 
 	public void recordMoment(Kind kind, boolean smpKit, double[] state, Obs obs, float[] histIn, float[] seenIn, float[] hIn) {
+		recordMoment(kind, smpKit, false, state, obs, histIn, seenIn, hIn);
+	}
+
+	public void recordMoment(Kind kind, boolean smpKit, boolean fullSmpKit, double[] state, Obs obs, float[] histIn, float[] seenIn, float[] hIn) {
 		if (state == null) return;
 		int k = kind.ordinal();
-		moments[k][mNext[k]] = new Moment(kind, smpKit, state, obs, histIn, seenIn, hIn);
+		moments[k][mNext[k]] = new Moment(kind, smpKit, fullSmpKit, state, obs, histIn, seenIn, hIn);
 		mNext[k] = (mNext[k] + 1) % PER_KIND;
 		mSize[k] = Math.min(mSize[k] + 1, PER_KIND);
 	}
 
 	public int totalMoments() { int s = 0; for (int c : mSize) s += c; return s; }
 	public int targetCount() { int s = 0; for (int c : bucketSize) s += c; return s; }
+	public int smpTargetCount() {
+		int s = 0;
+		for (int b = Kind.OPP_SHIELD_UP.ordinal(); b < BUCKETS; b++) s += bucketSize[b];
+		return s;
+	}
 	public long searchesDone() { return searchesDone; }
 	public long targetsFound() { return targetsFound; }
 	public String smpWinsSummary() {
 		return "ax=" + kindWins[Kind.OPP_SHIELD_UP.ordinal()]
 				+ " gp=" + kindWins[Kind.LOW_HP_GAP.ordinal()]
 				+ " pot=" + potWins
+				+ " prl=" + kindWins[Kind.LOW_HP_PEARL_ESCAPE.ordinal()]
+				+ " wb=" + kindWins[Kind.LOW_HP_WEB_TRAP.ordinal()]
+				+ " tm=" + kindWins[Kind.CRITICAL_RE_TOTEM.ordinal()]
 				+ " drw=" + kindWins[Kind.DRAW_SWORD.ordinal()];
 	}
 
@@ -370,13 +516,13 @@ public final class MoveSearch {
 	public Moment sampleMoment(Random rng) { return sampleMoment(rng, false); }
 
 	public Moment sampleMoment(Random rng, boolean smpFocus) {
-		if (smpFocus && rng.nextFloat() < 0.75f) {
-			int[] smpKinds = {Kind.OPP_SHIELD_UP.ordinal(), Kind.LOW_HP_GAP.ordinal(), Kind.DRAW_SWORD.ordinal()};
+		if (smpFocus && rng.nextFloat() < 0.85f) {
+			int firstSmp = Kind.OPP_SHIELD_UP.ordinal();
 			int smpNonEmpty = 0;
-			for (int k : smpKinds) if (mSize[k] > 0) smpNonEmpty++;
+			for (int k = firstSmp; k < mSize.length; k++) if (mSize[k] > 0) smpNonEmpty++;
 			if (smpNonEmpty > 0) {
 				int pick = rng.nextInt(smpNonEmpty);
-				for (int k : smpKinds) if (mSize[k] > 0 && pick-- == 0) return moments[k][rng.nextInt(mSize[k])];
+				for (int k = firstSmp; k < mSize.length; k++) if (mSize[k] > 0 && pick-- == 0) return moments[k][rng.nextInt(mSize[k])];
 			}
 		}
 		int nonEmpty = 0; for (int c : mSize) if (c > 0) nonEmpty++;
@@ -422,13 +568,25 @@ public final class MoveSearch {
 		return true;
 	}
 
-	/** Samples uniformly across all non-empty moment buckets so Axe-break, Gap-eat, and Splash-Heal are never drowned out by Pure Sword keyframes. */
 	public float trainActor(SwordNet actor, LeaguePpo ppo, int steps, float lr, Random rng) {
-		int total = targetCount();
-		if (total < 8) return 0f;
-		int nActive = 0;
-		for (int b = 0; b < BUCKETS; b++) if (bucketSize[b] > 0) activeBuckets[nActive++] = b;
-		if (nActive == 0) return 0f;
+		return trainActor(actor, ppo, steps, lr, rng, false);
+	}
+
+	/**
+	 * Samples uniformly across non-empty moment buckets. When {@code smpOnly} is true (Stage 7),
+	 * trains exclusively on SMP tactical buckets (Axe/Gap/Pot/Pearl/Web/Totem/DrawSword) AND masks gradients
+	 * strictly to SMP modules so 52-0 Pure Sword weights experience 0.000 drift!
+	 */
+	public float trainActor(SwordNet actor, LeaguePpo ppo, int steps, float lr, Random rng, boolean smpOnly) {
+		int startB = smpOnly ? Kind.OPP_SHIELD_UP.ordinal() : 0;
+		int total = 0, nActive = 0;
+		for (int b = startB; b < BUCKETS; b++) {
+			if (bucketSize[b] > 0) {
+				activeBuckets[nActive++] = b;
+				total += bucketSize[b];
+			}
+		}
+		if (total < 4 || nActive == 0) return 0f;
 		int n = Math.min(BATCH, total); float ceSum = 0f;
 		for (int s = 0; s < steps; s++) {
 			for (int i = 0; i < n; i++) {
@@ -439,7 +597,7 @@ public final class MoveSearch {
 				bHist[i] = tHist[idx]; bSeen[i] = tSeen[idx]; bHPrev[i] = tHPrev[idx]; bAct[i] = tAction[idx];
 				bMask[i] = tHeadMask[idx];
 			}
-			ceSum += ppo.supervisedStep(actor, bPeri, bFovea, bVec, bSlots, bTerrain, bHist, bSeen, bHPrev, bAct, bMask, n, lr, SUPERVISE_HEADS);
+			ceSum += ppo.supervisedStep(actor, bPeri, bFovea, bVec, bSlots, bTerrain, bHist, bSeen, bHPrev, bAct, bMask, n, lr, SUPERVISE_HEADS, smpOnly);
 		}
 		return ceSum / steps;
 	}

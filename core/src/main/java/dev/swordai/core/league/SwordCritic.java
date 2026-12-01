@@ -9,12 +9,26 @@ import dev.swordai.core.rl.ObsSpec;
 import java.util.Random;
 
 /**
- * Asymmetric value network for PPO: reads the observation vector, kit summary, local terrain,
- * training-only privileged ground truth, and detached 256-unit GRU hidden state. Never runs at play time.
+ * Asymmetric DeepMind HL-Gauss 51-bin Distributional Critic (Farebrother et al., ICML 2024):
+ * reads the observation vector, kit summary, local terrain, training-only privileged ground truth,
+ * and detached 256-unit GRU hidden state. Trained by categorical cross-entropy against Gaussian-smoothed
+ * returns over [-2.5, +2.5]; returns exact expected value E[V]. Never runs at play time.
  */
 public final class SwordCritic {
 	public static final int IN = ObsSpec.VEC + ObsSpec.PRIV + ObsMemory.GRU_HIDDEN + SlotEncoder.KIT_DIM + ObsSpec.TERRAIN_SIZE;
 	static final int HIDDEN = 384;
+	public static final int BINS = 51;
+	public static final float V_MIN = -2.5f, V_MAX = 2.5f;
+	public static final float BIN_W = (V_MAX - V_MIN) / BINS;
+	public static final float SIGMA = 0.75f * BIN_W;
+	private static final float INV_SQRT2 = (float) (1.0 / Math.sqrt(2.0));
+	private static final float[] CENTERS = new float[BINS];
+	private static final float[] EDGES = new float[BINS + 1];
+
+	static {
+		for (int i = 0; i <= BINS; i++) EDGES[i] = V_MIN + i * BIN_W;
+		for (int i = 0; i < BINS; i++) CENTERS[i] = V_MIN + (i + 0.5f) * BIN_W;
+	}
 
 	public final ParamSet params = new ParamSet();
 	private final Dense l1;
@@ -29,7 +43,7 @@ public final class SwordCritic {
 		zeroGruInputWeights();
 		l2 = new Dense(params, "critic.l2", HIDDEN, HIDDEN, rng, relu);
 		block = new ResBlock(params, "critic.block", HIDDEN, HIDDEN, rng);
-		out = new Dense(params, "critic.out", HIDDEN, 1, rng, 1f);
+		out = new Dense(params, "critic.hl.out", HIDDEN, BINS, rng, 0.01f);
 	}
 
 	/** Zeroes the GRU input slice of {@code critic.l1} (and its Adam moments) for exact Net2Net continuity. */
@@ -47,10 +61,13 @@ public final class SwordCritic {
 		final float[] h2 = new float[HIDDEN];
 		final float[] top = new float[HIDDEN];
 		final ResBlock.Cache cache = block.newCache();
-		final float[] v = new float[1];
-		final float[] dV = new float[1];
+		final float[] logits = new float[BINS];
+		final float[] probs = new float[BINS];
+		final float[] targetProbs = new float[BINS];
+		final float[] dLogits = new float[BINS];
 		final float[] dH1 = new float[HIDDEN];
 		final float[] dH2 = new float[HIDDEN];
+		float lastValue;
 		public final float[][] grads = params.newGrads();
 	}
 
@@ -74,18 +91,89 @@ public final class SwordCritic {
 		relu(ws.h2);
 		System.arraycopy(ws.h2, 0, ws.top, 0, HIDDEN);
 		block.forward(ws.top, 0, ws.cache);
-		out.forward(ws.top, 0, ws.v, 0);
-		return ws.v[0];
+		out.forward(ws.top, 0, ws.logits, 0);
+		float max = ws.logits[0];
+		for (int i = 1; i < BINS; i++) if (ws.logits[i] > max) max = ws.logits[i];
+		float sum = 0f;
+		for (int i = 0; i < BINS; i++) {
+			float e = (float) Math.exp(ws.logits[i] - max);
+			ws.probs[i] = e;
+			sum += e;
+		}
+		float inv = 1f / sum, expVal = 0f;
+		for (int i = 0; i < BINS; i++) {
+			ws.probs[i] *= inv;
+			expVal += ws.probs[i] * CENTERS[i];
+		}
+		ws.lastValue = expVal;
+		return expVal;
 	}
 
+	/** Exact HL-Gauss cross-entropy backward w.r.t. categorical logits; returns the HL-Gauss CE loss. */
+	public float backwardHlGauss(Workspace ws, float targetReturn, float weight) {
+		hlGaussTarget(targetReturn, ws.targetProbs);
+		float ce = 0f;
+		for (int i = 0; i < BINS; i++) {
+			float q = ws.targetProbs[i], p = ws.probs[i];
+			if (q > 1e-12f) ce -= q * (float) Math.log(Math.max(p, 1e-12f));
+			ws.dLogits[i] = weight * (p - q);
+		}
+		backwardLogits(ws);
+		return ce;
+	}
+
+	/** Backpropagates scalar gradient {@code dValue} through expected value {@code sum_k p_k * c_k} (unit tests). */
 	public void backward(Workspace ws, float dValue) {
-		ws.dV[0] = dValue;
-		out.backward(ws.top, 0, ws.dV, 0, ws.dH2, 0, ws.grads);
+		for (int i = 0; i < BINS; i++) {
+			ws.dLogits[i] = dValue * ws.probs[i] * (CENTERS[i] - ws.lastValue);
+		}
+		backwardLogits(ws);
+	}
+
+	private void backwardLogits(Workspace ws) {
+		out.backward(ws.top, 0, ws.dLogits, 0, ws.dH2, 0, ws.grads);
 		block.backward(ws.dH2, 0, ws.cache, ws.grads);
 		gate(ws.dH2, ws.h2);
 		l2.backward(ws.h1, 0, ws.dH2, 0, ws.dH1, 0, ws.grads);
 		gate(ws.dH1, ws.h1);
 		l1.backward(ws.in, 0, ws.dH1, 0, null, 0, ws.grads);
+	}
+
+	/** Computes exact normalized HL-Gauss categorical target distribution over {@link #BINS} bins. */
+	public static void hlGaussTarget(float y, float[] out) {
+		float yc = Math.max(V_MIN, Math.min(V_MAX, y));
+		float invS = 1f / SIGMA;
+		float prev = normalCdf((EDGES[0] - yc) * invS);
+		float sum = 0f;
+		for (int i = 0; i < BINS; i++) {
+			float cur = normalCdf((EDGES[i + 1] - yc) * invS);
+			float p = Math.max(0f, cur - prev);
+			out[i] = p;
+			sum += p;
+			prev = cur;
+		}
+		if (sum > 1e-12f) {
+			float inv = 1f / sum;
+			for (int i = 0; i < BINS; i++) out[i] *= inv;
+		} else {
+			int idx = Math.max(0, Math.min(BINS - 1, (int) ((yc - V_MIN) / BIN_W)));
+			java.util.Arrays.fill(out, 0f);
+			out[idx] = 1f;
+		}
+	}
+
+	private static float normalCdf(float z) {
+		return 0.5f * (1f + erf(z * INV_SQRT2));
+	}
+
+	/** Abramowitz & Stegun 7.1.26 erf approximation (max error < 1.5e-7). */
+	private static float erf(float x) {
+		float sign = x < 0f ? -1f : 1f;
+		double ax = Math.abs((double) x);
+		double t = 1.0 / (1.0 + 0.3275911 * ax);
+		double poly = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))));
+		double y = 1.0 - poly * Math.exp(-ax * ax);
+		return (float) (sign * y);
 	}
 
 	private static void relu(float[] a) {

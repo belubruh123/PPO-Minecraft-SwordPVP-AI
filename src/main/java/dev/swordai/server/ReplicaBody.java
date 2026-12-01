@@ -47,6 +47,7 @@ public final class ReplicaBody {
 	private final BodyState state = new BodyState();
 	private final float[] slots = new float[ObsSpec.SLOTS_SIZE];
 	private final float[] terrain = new float[ObsSpec.TERRAIN_SIZE];
+	private final float[] rays = new float[3];
 	private final RemoteView shown = new RemoteView();
 	private final PlayerPose drawn = new PlayerPose();
 	private final ClientSprint sprint = new ClientSprint();
@@ -171,6 +172,7 @@ public final class ReplicaBody {
 
 		InventoryObs.fillSlots(body, slots);
 		double localGroundY = InventoryObs.fillTerrain(body, terrain);
+		InventoryObs.fillForwardRays(body, rays);
 
 		cooldownTicks = body.getCurrentItemAttackStrengthDelay();
 		state.yaw = yaw;
@@ -190,6 +192,10 @@ public final class ReplicaBody {
 		state.ownShieldCooldown = InventoryObs.shieldCooldown(body);
 		state.ownHeldSword = InventoryObs.isSword(body.getMainHandItem());
 		state.ownHeldAxe = InventoryObs.isAxe(body.getMainHandItem());
+		state.rayCenter = rays[0]; state.rayLeft = rays[1]; state.rayRight = rays[2];
+		state.hunger = body.getFoodData().getFoodLevel() / 20f;
+		state.saturation = Math.min(1f, body.getFoodData().getSaturationLevel() / 20f);
+		state.absorption = Math.min(1f, body.getAbsorptionAmount() / 16f);
 		remember(body, eyePos, yaw, pitch);
 	}
 
@@ -250,14 +256,19 @@ public final class ReplicaBody {
 			clientCooldown = 0;
 		}
 
-		// 3. Right-click USE_ITEM (vanilla Shield raise / Golden Apple eat / Splash & Drinkable Potions)
+		// 3. Right-click USE_ITEM (vanilla Shield / Gap+Food / Splash & Drinkable Potions / Ender Pearl / Cobweb placement)
 		boolean wantsUse = action[ActionSpace.USE_ITEM] == 1 && action[ActionSpace.ATTACK] == 0;
 		if (wantsUse) {
 			if (!body.isUsingItem()) {
 				ItemStack mh = body.getMainHandItem(), oh = body.getOffhandItem();
 				if (InventoryObs.isSplashPotion(mh)) {
 					mh.use(body.level(), body, InteractionHand.MAIN_HAND);
-				} else if (InventoryObs.isGap(mh) || InventoryObs.isPotion(mh)
+				} else if (InventoryObs.isPearl(mh) && !body.getCooldowns().isOnCooldown(mh)) {
+					mh.use(body.level(), body, InteractionHand.MAIN_HAND);
+				} else if (InventoryObs.isWeb(mh)) {
+					placeWeb(body, mh);
+				} else if (InventoryObs.isGap(mh) || (InventoryObs.isFood(mh) && body.getFoodData().needsFood())
+						|| InventoryObs.isPotion(mh)
 						|| (InventoryObs.isShield(mh) && !body.getCooldowns().isOnCooldown(mh))) {
 					body.startUsingItem(InteractionHand.MAIN_HAND);
 				} else if (InventoryObs.isShield(oh) && !body.getCooldowns().isOnCooldown(oh)) {
@@ -298,6 +309,17 @@ public final class ReplicaBody {
 			pack.start(EntityPlayerActionPack.ActionType.JUMP, EntityPlayerActionPack.Action.once());
 		}
 		clientCooldown++;
+	}
+
+	private static void placeWeb(ServerPlayer body, ItemStack webStack) {
+		HitResult hit = body.pick(body.blockInteractionRange(), 1f, false);
+		if (!(hit instanceof net.minecraft.world.phys.BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) return;
+		net.minecraft.core.BlockPos place = bhr.getBlockPos().relative(bhr.getDirection());
+		var level = body.level();
+		if (!level.getBlockState(place).canBeReplaced()) return;
+		level.setBlock(place, net.minecraft.world.level.block.Blocks.COBWEB.defaultBlockState(), 3);
+		ArenaServer.notePlacedWeb(place);
+		webStack.shrink(1);
 	}
 
 	private void remember(ServerPlayer body, Vec3 eyePos, float yaw, float pitch) {

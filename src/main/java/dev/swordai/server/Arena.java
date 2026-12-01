@@ -9,7 +9,9 @@ import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.phys.AABB;
 
+import java.util.HashSet;
 import java.util.List;
+import java.util.Set;
 
 /**
  * A walled neutral-grey stone arena high above the world (zero colourful background pixels so the
@@ -29,6 +31,7 @@ final class Arena {
 
 	private final int blockX;
 	private final int blockZ;
+	private final Set<BlockPos> placedWebs = new HashSet<>();
 	private boolean terraced;
 
 	Arena(ServerLevel level, int blockX, int floorY, int blockZ, int radius) {
@@ -142,6 +145,29 @@ final class Arena {
 	void clearPillar(List<BlockPos> placed) {
 		for (BlockPos pos : placed) set(pos, Blocks.AIR.defaultBlockState());
 		placed.clear();
+	}
+
+	void noteWeb(BlockPos pos) {
+		placedWebs.add(pos.immutable());
+	}
+
+	/** Removes all cobwebs placed inside the arena during the previous round (both tracked and client-placed). */
+	void clearWebs() {
+		BlockState air = Blocks.AIR.defaultBlockState();
+		for (BlockPos p : placedWebs) {
+			if (level.getBlockState(p).is(Blocks.COBWEB)) set(p, air);
+		}
+		placedWebs.clear();
+		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+		for (int dx = -radius; dx <= radius; dx++) {
+			for (int dz = -radius; dz <= radius; dz++) {
+				for (int dy = -1; dy <= 4; dy++) {
+					if (level.getBlockState(pos.set(blockX + dx, floorY + dy, blockZ + dz)).is(Blocks.COBWEB)) {
+						set(pos, air);
+					}
+				}
+			}
+		}
 	}
 
 	double clampX(double x) { return Math.max(centerX - radius + 1.0, Math.min(centerX + radius - 1.0, x)); }

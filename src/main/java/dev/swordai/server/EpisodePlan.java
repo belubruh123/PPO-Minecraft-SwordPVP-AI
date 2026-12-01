@@ -4,14 +4,16 @@ import dev.swordai.core.league.League;
 
 /** Everything the server needs to start one arena fight or restored key scene. */
 public final class EpisodePlan {
-	public enum KitMode { SWORD_ONLY, SMP_PHASE1 }
+	public enum KitMode { SWORD_ONLY, SMP_PHASE1, SMP_FULL }
 
 	/** When non-null, this pilot drives the fake opponent on ReplicaBody (self, snapshot, exploiter, human clone). */
 	public SparPilot pilot;
 	/** Used when {@link #pilot} is null: full-fight sparring archetype. */
 	public League.SparStyle sparStyle = League.SparStyle.MIXER;
-	/** Multi-kit randomization: SWORD_ONLY (random slot 0..8) vs SMP_PHASE1 (Sword + Axe + Shield + Gaps in random slots). */
+	/** Multi-kit randomization: SWORD_ONLY, SMP_PHASE1 (Sword/Axe/Shield/Gaps/Pots), SMP_FULL (+Pearls/Webs/Totem/Food). */
 	public KitMode kitMode = KitMode.SWORD_ONLY;
+	/** When true on SMP_FULL rounds, enable vanilla natural health regeneration + combat hunger drain (mixed SMP + UHC curriculum). */
+	public boolean naturalRegen = false;
 	/** When true, shuffle kit items across random hotbar slots 0..8 so the Pointer Network is strictly order-invariant. */
 	public boolean randomizeSlots = true;
 	/** When true, enable 1-block ascend/descend flat stone platforms in the arena (SMP/UHC terrain curriculum). */
