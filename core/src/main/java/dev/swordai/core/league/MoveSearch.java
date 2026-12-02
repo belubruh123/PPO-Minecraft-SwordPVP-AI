@@ -400,6 +400,8 @@ public final class MoveSearch {
 					if (obs.slots[s * ObsSpec.SLOT_FEATS + ObsSpec.SF_SELECTED] >= 0.5f) { heldSlot = s; break; }
 				}
 			}
+			boolean holdingSword = heldSlot >= 0 && heldSlot < ObsSpec.HOTBAR_SLOTS && obs.slots != null
+					&& obs.slots[heldSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_SWORD] >= 0.5f;
 			boolean holdingAxe = heldSlot >= 0 && heldSlot < ObsSpec.HOTBAR_SLOTS && obs.slots != null
 					&& obs.slots[heldSlot * ObsSpec.SLOT_FEATS + ObsSpec.SF_AXE] >= 0.5f;
 			boolean holdingConsumable = heldSlot >= 0 && heldSlot < ObsSpec.HOTBAR_SLOTS && obs.slots != null
@@ -410,8 +412,13 @@ public final class MoveSearch {
 			int hb = a[ActionSpace.HOTBAR_SLOT];
 			boolean switchedSlot = hb >= 1 && hb <= ObsSpec.HOTBAR_SLOTS && (heldSlot < 0 || hb - 1 != heldSlot);
 			boolean skipWaitTick0 = (tick == 0 && c == Candidate.AXE_BREAK_SWORD_CRIT && !switchedSlot && a[ActionSpace.ATTACK] == 0);
+			// Contrastive neutral-Sword keyframes: teach ptrTac to STAY ON SWORD when holding Sword at high HP & opponent NOT shielding (prevents unprovoked Sword<->Axe panic!)
+			boolean neutralSwordHold = holdingSword && !switchedSlot
+					&& ((moment.kind == Kind.DRAW_SWORD && (tick == 1 || tick == 3))
+					|| (c == Candidate.AXE_BREAK_SWORD_CRIT && tick >= 6 && obs.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING] < 0.5f && a[ActionSpace.ATTACK] == 1));
 			boolean take = (tick == 0 && !skipWaitTick0)
 					|| switchedSlot
+					|| neutralSwordHold
 					|| a[ActionSpace.OFFHAND_SWAP] == 1
 					|| (c == Candidate.AXE_BREAK_SWORD_CRIT && holdingAxe && (a[ActionSpace.ATTACK] == 1 || tick == 5))
 					|| ((c == Candidate.SPLASH_HEAL_POT || c == Candidate.WEB_TRAP_AND_HEAL || c == Candidate.PEARL_ESCAPE_REHEAL)

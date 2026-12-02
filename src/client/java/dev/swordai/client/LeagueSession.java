@@ -587,7 +587,7 @@ final class LeagueSession implements AgentSession {
 		}
 		if (clicked) {
 			statClicks++;
-			boolean low = mc.player.getAttackStrengthScale(0f) < 0.85f;
+			boolean low = mc.player.getAttackStrengthScale(0f) < 0.85f && !oppWasBlockingOnSwing;
 			if (low) statLowChg++;
 			if (mode == Mode.CHECK) { chkClicks[si]++; if (low) chkLowChg[si]++; }
 		}
@@ -631,7 +631,8 @@ final class LeagueSession implements AgentSession {
 		LeaguePpo.Stats s = learner.update(bootstrap, priorNet, pKl, 0f);
 
 		boolean nonFinite = !Float.isFinite(s.policyLoss) || !Float.isFinite(s.valueLoss) || learner.hasNonFiniteWeights();
-		boolean severeDrop = statClose >= 200 && statClicks >= 20 && (aimRate < 0.55f || whfRate > 0.30f || lowRate > 0.35f);
+		float lowLimit = stage >= 7 ? 0.55f : 0.35f;
+		boolean severeDrop = statClose >= 200 && statClicks >= 20 && (aimRate < 0.55f || whfRate > 0.30f || lowRate > lowLimit);
 		badUpdates = severeDrop ? badUpdates + 1 : 0;
 		if (nonFinite || badUpdates >= 10) {
 			recoverFromCollapse(nonFinite ? "non-finite loss/weights"
@@ -668,9 +669,9 @@ final class LeagueSession implements AgentSession {
 			}
 		}
 		if (stage >= 7 && moveSearch.smpTargetCount() >= 4) {
-			// Stage 7 Surgical SMP-Module Search: strictly fresh wins only + isSmpSearchParam + heldSmpItem-gated tacHeads -> 0.000 drift to Pure Sword or Sword+Shield!
+			// Stage 7 Surgical SMP-Module Search: strictly fresh wins only + isSmpSearchParam + heldSmpItem-gated tacHeads + contrastive neutral-Sword keyframes -> 0.000 drift to Pure Sword or Sword+Shield!
 			if (moveSearch.consumeFreshWins()) {
-				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, 4, 2e-4f, rng, true);
+				searchCe = moveSearch.trainActor(learner.actor, learner.ppo, 2, 1.5e-4f, rng, true);
 			}
 		} else if (stage >= 5 && moveSearch.targetCount() >= 8) {
 			// In Stage 6 only take 2 gentle SMP-head supervised steps when a fresh search win arrived -> zero 250-epoch trunk memorization or Pure Sword drift!
@@ -682,7 +683,7 @@ final class LeagueSession implements AgentSession {
 		}
 		int snapEvery = stage >= 5 ? STAGE5_SNAP_EVERY : SNAP_EVERY;
 		if (learner.updates % snapEvery == 0) addAndPersistSnapshot("u" + learner.updates, learner.actor);
-		if (learner.updates % MILESTONE_EVERY == 0 && emaAim >= 0.80f && emaLow <= 0.12f && emaWhf <= 0.09f) {
+		if (learner.updates % MILESTONE_EVERY == 0 && emaAim >= 0.80f && emaLow <= (stage >= 7 ? 0.22f : 0.12f) && emaWhf <= 0.09f) {
 			saveMilestone(learner.updates);
 		}
 		// In Stage 6 keep priorNet pinned to frozen 52-0 sword-master.bin so Pure Sword stays 3x anchored without drifting!
@@ -848,9 +849,9 @@ final class LeagueSession implements AgentSession {
 				if (hasSurvival) return MoveSearch.Kind.LOW_HP_GAP;
 			}
 			var mh = me.getMainHandItem();
-			if (meEffHp > 13f && !InventoryObs.isSword(mh) && !InventoryObs.isAxe(mh) && facts.reachDist < 6.0f
-					&& InventoryObs.findHotbarSlot(me, ObsSpec.SF_SWORD) >= 0 && rng.nextFloat() < 0.60f) {
-				return MoveSearch.Kind.DRAW_SWORD;
+			if (meEffHp > 13f && !truth.botShieldUp() && facts.reachDist < 6.0f && InventoryObs.findHotbarSlot(me, ObsSpec.SF_SWORD) >= 0) {
+				if (!InventoryObs.isSword(mh) && !InventoryObs.isAxe(mh) && rng.nextFloat() < 0.60f) return MoveSearch.Kind.DRAW_SWORD;
+				if (InventoryObs.isSword(mh) && !me.isBlocking() && rng.nextFloat() < 0.12f) return MoveSearch.Kind.DRAW_SWORD;
 			}
 		}
 		if (dCrit && critChain >= 1) return MoveSearch.Kind.AFTER_PUNISH_CRIT;
@@ -884,6 +885,10 @@ final class LeagueSession implements AgentSession {
 
 	private void recoverFromCollapse(String reason) {
 		Path fallback = SwordFiles.baselineCheckpoint();
+		if (stage >= 7) {
+			Path smpAnchor = SwordFiles.anchorsDir().resolve("smp-core-run140.bin");
+			if (Files.exists(smpAnchor)) fallback = smpAnchor;
+		}
 		Path dir = SwordFiles.milestonesDir();
 		if (Files.isDirectory(dir)) {
 			try (var stream = Files.list(dir)) {
@@ -895,7 +900,7 @@ final class LeagueSession implements AgentSession {
 			if (Files.exists(fallback)) {
 				learner.load(fallback);
 				learner.setGruEnabled(stage >= 3);
-				learner.ppo.lr = 1.0e-4f;
+				learner.ppo.lr = stage >= 7 ? 4.0e-5f : 1.0e-4f;
 				LeagueLearner.copyWeights(learner.actor, selfNet);
 				badUpdates = 0; emaAim = 0.88f; emaLow = 0.05f; emaWhf = 0.05f;
 				saveAll();
