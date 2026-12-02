@@ -19,8 +19,8 @@ public final class LeaguePpo {
 	public static final float UPGO_COEF = 0.25f;
 	/** Switch-Transformer auxiliary load-balancing coefficient on MoE router gates (not a reward term). */
 	public static final float MOE_BALANCE_COEF = 0.01f;
-	/** CAPS temporal smoothness coefficients (Mysore et al., ICRA 2021) — eliminates 20Hz shield-flick & hotbar-panic oscillation without rules or reward terms. */
-	public static final float CAPS_USE_COEF = 0.08f, CAPS_HOTBAR_COEF = 0.05f, CAPS_CAM_COEF = 0.001f;
+	/** CAPS temporal smoothness coefficients (Mysore et al., ICRA 2021) — eliminates 20Hz shield-flick without crushing deliberate tactical hotbar switches. */
+	public static final float CAPS_USE_COEF = 0.08f, CAPS_HOTBAR_COEF = 0.005f, CAPS_CAM_COEF = 0.001f;
 	private static final float[] YAW_NORM = normBins(ActionSpace.YAW_BINS);
 	private static final float[] PITCH_NORM = normBins(ActionSpace.PITCH_BINS);
 	// Precision heads (YAW/PITCH/invalid ATTACK) keep low entropy; Target-Item HOTBAR_SLOT balances clean exploration with CAPS stability.
@@ -133,10 +133,14 @@ public final class LeaguePpo {
 			boolean clipped = (a >= 0f && ratio > 1f + CLIP) || (a < 0f && ratio < 1f - CLIP);
 			boolean readyHit = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_ATTACK_CHARGE] >= 0.85f && r.priv[t][ObsSpec.PV_IN_REACH] >= 0.5f;
 			boolean pureSwordKit = r.priv[t][ObsSpec.PV_KIT_HAS_SHIELD] < 0.5f && r.priv[t][ObsSpec.PV_KIT_HAS_AXE] < 0.5f;
-			w.stepEnt[ActionSpace.ATTACK] = readyHit ? READY_ATTACK_ENTROPY : ENTROPY_COEF[ActionSpace.ATTACK];
-			// Pure multi-kit exploration entropy (zero scripted macros, zero reward terms): lets PPO discover hotbar/potion/offhand skills organically!
-			w.stepEnt[ActionSpace.HOTBAR_SLOT] = pureSwordKit ? ENTROPY_COEF[ActionSpace.HOTBAR_SLOT] : 0.015f;
-			w.stepEnt[ActionSpace.USE_ITEM] = pureSwordKit ? ENTROPY_COEF[ActionSpace.USE_ITEM] : 0.008f;
+			boolean nonSword = !pureSwordKit && r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] < 0.5f;
+			// Pure multi-kit exploration entropy (zero scripted macros, zero reward terms): keeps hotbar/offhand/consumable heads exploring without touching Pure Sword!
+			w.stepEnt[ActionSpace.YAW] = nonSword ? 0.015f : ENTROPY_COEF[ActionSpace.YAW];
+			w.stepEnt[ActionSpace.PITCH] = nonSword ? 0.015f : ENTROPY_COEF[ActionSpace.PITCH];
+			w.stepEnt[ActionSpace.FORWARD] = nonSword ? 0.015f : ENTROPY_COEF[ActionSpace.FORWARD];
+			w.stepEnt[ActionSpace.ATTACK] = nonSword ? 0.015f : (readyHit ? READY_ATTACK_ENTROPY : ENTROPY_COEF[ActionSpace.ATTACK]);
+			w.stepEnt[ActionSpace.HOTBAR_SLOT] = pureSwordKit ? ENTROPY_COEF[ActionSpace.HOTBAR_SLOT] : 0.020f;
+			w.stepEnt[ActionSpace.USE_ITEM] = pureSwordKit ? ENTROPY_COEF[ActionSpace.USE_ITEM] : 0.010f;
 			w.stepEnt[ActionSpace.OFFHAND_SWAP] = pureSwordKit ? ENTROPY_COEF[ActionSpace.OFFHAND_SWAP] : 0.004f;
 			float polGrad = clipped ? 0f : -ratio * a;
 			float upgo = r.upgoAdv[t];
@@ -146,19 +150,12 @@ public final class LeaguePpo {
 			Policy.gradient(hm, r.action[t], pCur, w.headEnt, polGrad, w.stepEnt, w.chunkLogitsGrad[k]);
 
 			if (cachedPrior != null) {
-				// Context-gated AlphaStar prior KL: keeps flat Pure Sword & healthy Sword melee anchored to 52-0 sword-master,
-				// while releasing JUMP on 1-block ledges and releasing all heads on non-Sword items / low HP / opp Shield / Fire / Web!
+				// Context-gated AlphaStar prior KL: keeps 52-0 Sword aim/melee razor-sharp whenever holding Sword
+				// (releasing ONLY JUMP on 1-block ledges), and drops prior completely whenever holding a non-Sword item (Axe/Pot/Gap/Pearl/Web)!
 				int pm = hm & priorMaskLimit;
 				boolean stepAhead = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD] >= 0.5f;
 				if (stepAhead) pm &= ~(1 << ActionSpace.JUMP);
-				if (!pureSwordKit) {
-					boolean nonSword = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] < 0.5f;
-					boolean oppUsing = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING] >= 0.5f;
-					boolean lowHp = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] < 0.65f;
-					boolean hazard = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_ON_FIRE] >= 0.5f
-							|| r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_IN_WEB] >= 0.5f;
-					if (nonSword || oppUsing || lowHp || hazard) pm = 0;
-				}
+				if (nonSword) pm = 0;
 				if (pm != 0) {
 					float stepPriorW = (pureSwordKit && priorWeight < 0.10f) ? priorWeight * 5.0f : priorWeight;
 					w.sumPrior += Policy.kl(pm, cachedPrior[t], pCur);

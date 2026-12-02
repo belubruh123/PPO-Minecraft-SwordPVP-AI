@@ -17,7 +17,7 @@ import java.util.*;
  * - Factorised + autoregressive heads (11 heads, 54 logits)
  */
 public final class SwordNet {
-	static final int BRANCH = 64, BLOCK_HIDDEN = 256, AR_JUMP = 5, AR_USE = 4, AR_ATTACK = 11, LEGACY_AR_ATTACK = 7, TERRAIN_DIM = 32;
+	static final int BRANCH = 64, BLOCK_HIDDEN = 256, AR_JUMP = 5, LEGACY_AR_USE = 4, AR_USE = 10, AR_ATTACK = 12, LEGACY_AR_ATTACK = 7, TERRAIN_DIM = 32;
 	public static final int OLD = 128, NEW = 128, TOP = OLD + NEW, CAT = 3 * BRANCH;
 	private static final int JUMP_AT = ActionSpace.OFFSETS[ActionSpace.JUMP];
 	private static final int USE_AT = ActionSpace.OFFSETS[ActionSpace.USE_ITEM];
@@ -49,6 +49,12 @@ public final class SwordNet {
 	public final MoEBlock moe;
 	/** Learnable Schmitt-trigger hysteresis bias added to USE_ITEM=1 while SC_OWN_USING=1 (prevents 1.8t Bernoulli shield flicking & unlocks 5t shield / 32t gap holds without rules). */
 	public final Param useHoldBias;
+	/** Learnable 1-block ledge JUMP residual (cancels 52-0's -10.3 flat-ground dead zone ONLY when SC_STEP_AHEAD=1; 0.000 on flat Pure Sword). */
+	public final Param terrStepBias;
+	/** Learnable 0-charge Axe shield-break ATTACK residual (cancels 52-0's -7.0 uncharged-Sword dead zone ONLY when holding Axe vs Shield; 0.000 on Sword). */
+	public final Param axeBreakBias;
+	/** Learnable sigmoid gate damping 52-0's head-lock melee logits on [YAW..SPRINT] ONLY when holding a consumable (Pot/Gap/Pearl/Web) so tacHeads can explore aim-down/turn-away/retreat cleanly. */
+	public final Param smpAimGate;
 	public boolean gruEnabled = true;
 
 	public SwordNet(long seed) {
@@ -89,6 +95,12 @@ public final class SwordNet {
 		moe = new MoEBlock(params, "moe", TOP, BLOCK_HIDDEN, MOE_ROUTER_IN, rng);
 		useHoldBias = params.add("use.hold.b", 1);
 		useHoldBias.w[0] = 4.2f;
+		terrStepBias = params.add("terr.step.b", 1);
+		terrStepBias.w[0] = 14.0f;
+		axeBreakBias = params.add("axe.break.b", 1);
+		axeBreakBias.w[0] = 7.0f;
+		smpAimGate = params.add("tac.aim.gate", 1);
+		smpAimGate.w[0] = -1.5f;
 		initNeutralSmpBiases();
 	}
 
@@ -108,7 +120,9 @@ public final class SwordNet {
 		final float[] cat = new float[CAT], wide = new float[64], oldT = new float[OLD], newT = new float[NEW];
 		final float[] terrH = new float[TERRAIN_DIM];
 		final float[] topPre = new float[TOP], moeRouterIn = new float[MOE_ROUTER_IN], top = new float[TOP], ptrIn = new float[PTR_IN], tacIn = new float[SlotEncoder.TAC_DIM];
-		boolean ownUsing, heldSmpItem;
+		boolean ownUsing, heldSmpItem, heldConsumable, stepAhead, heldAxeOppShield;
+		float aimGateVal;
+		final float[] preGateAim = new float[JUMP_AT];
 		final float[] hOut = new float[ObsMemory.GRU_HIDDEN];
 		final Gru.StepCache gruCache = gru.newStepCache();
 		final SlotEncoder.Cache slotCache = slotEncoder.newCache();
@@ -218,6 +232,8 @@ public final class SwordNet {
 		// Schmitt-trigger hysteresis on sustained item use (Shield 5t warmup / Golden Apple 32t eat; zero effect on Pure Sword or instant Splash Potions).
 		sc.ownUsing = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING] >= 0.5f;
 		if (sc.ownUsing) sc.base[USE_AT + 1] += useHoldBias.w[0];
+		sc.stepAhead = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD] >= 0.5f;
+		if (sc.stepAhead) sc.base[JUMP_AT + 1] += terrStepBias.w[0];
 		// AlphaStar Target-Item Pointer Head EXCLUSIVELY owns HOTBAR_SLOT logits -> strictly permutation-equivariant to hotbar order!
 		System.arraycopy(sc.top, 0, sc.ptrIn, 0, TOP);
 		System.arraycopy(sc.slotCache.kitCtx, 0, sc.ptrIn, TOP, SlotEncoder.KIT_DIM);
@@ -277,7 +293,18 @@ public final class SwordNet {
 		sc.tacIn[37] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_IN_WEB];
 		sc.tacIn[38] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD];
 		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.ownUsing, sc.base, sc.slotCache);
-		// Dedicated SMP tactical auxiliary head: gated strictly on holding a non-Sword SMP item (Axe/Gap/Pot/Pearl/Web/Totem) so Pot/Web PITCH-down & consumable USE can NEVER leak into Pure Sword or Sword+Shield melee!
+		// Dedicated SMP tactical auxiliary head + learnable consumable aim gate + 0-charge Axe unblock (exact 0.000000 change on Pure Sword!).
+		sc.heldAxeOppShield = (heldAxeSlot || sc.tacIn[7] >= 0.5f) && sc.tacIn[10] >= 0.5f;
+		if (sc.heldAxeOppShield) sc.base[ATTACK_AT + 1] += axeBreakBias.w[0];
+		sc.heldConsumable = sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f || sc.tacIn[26] >= 0.5f || sc.tacIn[27] >= 0.5f;
+		if (sc.heldConsumable) {
+			float g = 1f / (1f + (float) Math.exp(-smpAimGate.w[0]));
+			sc.aimGateVal = g;
+			for (int i = 0; i < JUMP_AT; i++) {
+				sc.preGateAim[i] = sc.base[i];
+				sc.base[i] *= g;
+			}
+		}
 		sc.heldSmpItem = heldAxeSlot || sc.tacIn[7] >= 0.5f || sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f
 				|| sc.tacIn[26] >= 0.5f || sc.tacIn[27] >= 0.5f || sc.tacIn[28] >= 0.5f;
 		if (sc.heldSmpItem) {
@@ -305,6 +332,12 @@ public final class SwordNet {
 		int switched = (changedSlot || action[ActionSpace.OFFHAND_SWAP] == 1) ? 1 : 0;
 		sc.arUseIn[switched] = 1f;
 		sc.arUseIn[2 + action[ActionSpace.OFFHAND_SWAP]] = 1f;
+		sc.arUseIn[4] = sc.tacIn[29];
+		sc.arUseIn[5] = sc.tacIn[32] > 0.05f ? 1f : 0f;
+		sc.arUseIn[6] = sc.tacIn[25];
+		sc.arUseIn[7] = sc.tacIn[39];
+		sc.arUseIn[8] = sc.tacIn[24];
+		sc.arUseIn[9] = Math.max(sc.tacIn[26], sc.tacIn[27]);
 		arUse.forward(sc.arUseIn, 0, ws.arOut, 0);
 		sc.logits[USE_AT] = sc.base[USE_AT] + ws.arOut[0];
 		sc.logits[USE_AT + 1] = sc.base[USE_AT + 1] + ws.arOut[1];
@@ -320,6 +353,7 @@ public final class SwordNet {
 		sc.arAttackIn[5 + action[ActionSpace.JUMP]] = 1f;
 		sc.arAttackIn[7 + switched] = 1f;
 		sc.arAttackIn[9 + action[ActionSpace.USE_ITEM]] = 1f;
+		sc.arAttackIn[11] = sc.heldAxeOppShield ? 1f : 0f;
 		arAttack.forward(sc.arAttackIn, 0, ws.arOut, 0);
 		sc.logits[ATTACK_AT] = sc.base[ATTACK_AT] + ws.arOut[0];
 		sc.logits[ATTACK_AT + 1] = sc.base[ATTACK_AT + 1] + ws.arOut[1];
@@ -401,18 +435,30 @@ public final class SwordNet {
 		arUse.backward(sc.arUseIn, 0, ws.dLogits, USE_AT, null, 0, ws.grads);
 		arAttack.backward(sc.arAttackIn, 0, ws.dLogits, ATTACK_AT, null, 0, ws.grads);
 		if (sc.ownUsing) ws.grads[useHoldBias.id][0] += ws.dLogits[USE_AT + 1];
+		if (sc.stepAhead) ws.grads[terrStepBias.id][0] += ws.dLogits[JUMP_AT + 1];
+		if (sc.heldAxeOppShield) ws.grads[axeBreakBias.id][0] += ws.dLogits[ATTACK_AT + 1];
 
 		// Non-pointer heads ignore HOTBAR_SLOT (owned exclusively by SlotEncoder's Pointer Head).
 		System.arraycopy(ws.dLogits, 0, ws.dBaseLogits, 0, ActionSpace.TOTAL_LOGITS);
 		Arrays.fill(ws.dBaseLogits, HOTBAR_AT, HOTBAR_AT + HOTBAR_SZ, 0f);
+
+		// tacHeads is added AFTER the consumable aim gate, so it sees ungated dBaseLogits first:
+		if (sc.heldSmpItem) tacHeads.backward(sc.slotCache.tacH, 0, ws.dBaseLogits, 0, ws.dTacH, 0, ws.grads);
+		else Arrays.fill(ws.dTacH, 0f);
+		if (sc.heldConsumable) {
+			float g = sc.aimGateVal, dg = 0f;
+			for (int i = 0; i < JUMP_AT; i++) {
+				dg += ws.dBaseLogits[i] * sc.preGateAim[i];
+				ws.dBaseLogits[i] *= g;
+			}
+			ws.grads[smpAimGate.id][0] += dg * g * (1f - g);
+		}
 
 		heads.backward(sc.top, 0, ws.dBaseLogits, 0, ws.dTop, 0, ws.grads);
 		histHeads.backward(hist, 0, ws.dBaseLogits, 0, null, 0, ws.grads);
 		seenHeads.backward(seen, 0, ws.dBaseLogits, 0, null, 0, ws.grads);
 		kitHeads.backward(sc.slotCache.kitCtx, 0, ws.dBaseLogits, 0, ws.dKitCtx, 0, ws.grads);
 		terrHeads.backward(sc.terrH, 0, ws.dBaseLogits, 0, ws.dTerrH, 0, ws.grads);
-		if (sc.heldSmpItem) tacHeads.backward(sc.slotCache.tacH, 0, ws.dBaseLogits, 0, ws.dTacH, 0, ws.grads);
-		else Arrays.fill(ws.dTacH, 0f);
 		if (gruEnabled) gruHeads.backward(sc.hOut, 0, ws.dBaseLogits, 0, ws.dH, 0, ws.grads);
 		else Arrays.fill(ws.dH, 0f);
 
@@ -512,7 +558,7 @@ public final class SwordNet {
 	public static boolean isSmpModuleParam(String name) {
 		return name.startsWith("slot.") || name.startsWith("kit.")
 				|| name.startsWith("terr.") || name.startsWith("tac.")
-				|| name.startsWith("ar.use.") || name.startsWith("use.");
+				|| name.startsWith("ar.use.") || name.startsWith("use.") || name.startsWith("axe.");
 	}
 
 	/**

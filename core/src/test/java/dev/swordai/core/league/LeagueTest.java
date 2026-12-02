@@ -1055,11 +1055,14 @@ final class LeagueTest {
 			lFlat.decide(oFlat, ActionSpace.SWORD_HEADS, false, 1f, dec);
 			lFlat.record(oFlat, ActionSpace.SWORD_HEADS, dec, done ? 1f : 0f, done, null, 0f);
 
-			// Multi-kit (Pot PvP / SMP) at low HP / hazard / non-sword: priorKl MUST be exact 0.0!
+			// Multi-kit (Pot PvP / SMP) while holding a non-Sword item (Pot/Axe/Gap/Pearl/Web): priorKl MUST be exact 0.0!
 			Obs oMulti = new Obs(); oMulti.copyFrom(oFlat);
 			oMulti.priv[ObsSpec.PV_KIT_HAS_AXE] = 1f; // multiKit=true (covers BOTH Pot PvP & SMP!)
+			oMulti.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] = 0f;
 			oMulti.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.45f;
-			putSlot(oMulti.slots, 2, ObsSpec.SF_POTION, 1.0f, 0f);
+			Arrays.fill(oMulti.slots, 0f);
+			putSlot(oMulti.slots, 0, ObsSpec.SF_SWORD, 0.85f, 0f);
+			putSlot(oMulti.slots, 2, ObsSpec.SF_POTION, 1.0f, 1f);
 			lMulti.decide(oMulti, ActionSpace.PHASE1_HEADS, false, 1f, dec);
 			lMulti.record(oMulti, ActionSpace.PHASE1_HEADS, dec, done ? 1f : 0f, done, null, 0f);
 
@@ -1074,8 +1077,58 @@ final class LeagueTest {
 		LeaguePpo.Stats sMulti = lMulti.update(0f, prior, 0.02f, 0f);
 		LeaguePpo.Stats sLedge = lLedge.update(0f, prior, 0.02f, 0f);
 		assertTrue(sFlat.priorKl > 1e-4f, "Flat Pure Sword must stay anchored to priorNet: " + sFlat.priorKl);
-		assertEquals(0f, sMulti.priorKl, 1e-7f, "Multi-kit low-HP/hazard ticks must have ZERO priorKl tether");
+		assertEquals(0f, sMulti.priorKl, 1e-7f, "Multi-kit non-Sword ticks must have ZERO priorKl tether");
 		assertEquals(0f, sLedge.priorKl, 1e-7f, "1-block ledge stepAhead=1 must have ZERO JUMP priorKl tether");
+	}
+
+	@Test
+	void stage8v2ConsumableAimGateAndExplorationUnblockGradientsExact() {
+		SwordNet net = new SwordNet(147L);
+		Random rng = new Random(147L);
+		for (Param p : net.params.params()) {
+			if (p.name.equals("tac.heads.w") || p.name.equals("heads.w") || p.name.equals("ar.use.w") || p.name.equals("ar.attack.w")) {
+				for (int i = 0; i < p.w.length; i++) p.w[i] = (float) (rng.nextGaussian() * 0.2);
+			}
+		}
+		Obs o = randomObs(rng);
+		Arrays.fill(o.slots, 0f);
+		o.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD] = 1f;
+		o.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_AXE] = 1f;
+		o.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING] = 1f;
+		putSlot(o.slots, 2, ObsSpec.SF_POTION, 1.0f, 1f);
+		putSlot(o.slots, ObsSpec.OFFHAND_SLOT, ObsSpec.SF_GAP, 0.2f, 0.5f);
+		o.slots[ObsSpec.OFFHAND_SLOT * ObsSpec.SLOT_FEATS + ObsSpec.SF_FOOD_VALUE] = 0.4f;
+
+		float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
+		byte[] act = new byte[ActionSpace.HEADS]; act[ActionSpace.FORWARD] = 1; act[ActionSpace.HOTBAR_SLOT] = 3;
+		float[] weights = new float[ActionSpace.TOTAL_LOGITS];
+		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT], hbEnd = hbOff + ActionSpace.SIZES[ActionSpace.HOTBAR_SLOT];
+		for (int i = 0; i < weights.length; i++) weights[i] = (i >= hbOff && i < hbEnd) ? 0f : (float) rng.nextGaussian();
+
+		SwordNet.Workspace ws = net.newWorkspace();
+		net.forward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain, zH, zS, zG, null);
+		net.condition(ws, ws.step, act);
+		ParamSet.zeroGrads(ws.grads);
+		System.arraycopy(weights, 0, ws.dLogits, 0, weights.length);
+		net.backward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain, zH, zS, null, null, null);
+
+		Param[] checkParams = {net.terrStepBias, net.axeBreakBias, net.smpAimGate};
+		float eps = 1e-3f;
+		for (Param p : checkParams) {
+			float analytic = ws.grads[p.id][0];
+			float orig = p.w[0];
+			p.w[0] = orig + eps;
+			net.forward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain, zH, zS, zG, null);
+			net.condition(ws, ws.step, act);
+			double lPlus = 0.0; for (int i = 0; i < weights.length; i++) lPlus += (double) weights[i] * ws.step.logits[i];
+			p.w[0] = orig - eps;
+			net.forward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain, zH, zS, zG, null);
+			net.condition(ws, ws.step, act);
+			double lMinus = 0.0; for (int i = 0; i < weights.length; i++) lMinus += (double) weights[i] * ws.step.logits[i];
+			p.w[0] = orig;
+			double numeric = (lPlus - lMinus) / (2.0 * eps);
+			assertEquals(numeric, analytic, 1e-2, "Gradient mismatch for " + p.name);
+		}
 	}
 
 	@Test

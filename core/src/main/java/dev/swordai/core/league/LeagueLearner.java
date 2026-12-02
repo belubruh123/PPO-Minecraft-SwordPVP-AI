@@ -375,9 +375,12 @@ public final class LeagueLearner {
 				System.arraycopy(sw, 0, p.w, 0, savedLogits);
 				System.arraycopy(sm, 0, p.m, 0, savedLogits);
 				System.arraycopy(sv, 0, p.v, 0, savedLogits);
-			} else if (p.name.equals("ar.attack.w") && sw.length == SwordNet.LEGACY_AR_ATTACK * 2) {
+			} else if (p.name.equals("ar.use.w") && sw.length % 2 == 0 && sw.length < p.w.length) {
 				zeroParam(p);
-				copyRows(sw, sm, sv, p, 0, 0, SwordNet.LEGACY_AR_ATTACK, 2);
+				copyRows(sw, sm, sv, p, 0, 0, sw.length / 2, 2);
+			} else if (p.name.equals("ar.attack.w") && sw.length % 2 == 0 && sw.length < p.w.length) {
+				zeroParam(p);
+				copyRows(sw, sm, sv, p, 0, 0, sw.length / 2, 2);
 			}
 		}
 		return fromSwordOnly;

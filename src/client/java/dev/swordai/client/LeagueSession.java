@@ -824,6 +824,10 @@ final class LeagueSession implements AgentSession {
 				plan.minDistance = 12.0f;
 				plan.maxDistance = 24.0f;
 				observer.simulateLostSight(rng.nextInt(3) - 1);
+			} else if (stage >= 8 && smpKit && rng.nextFloat() < 0.50f) {
+				// Realistic SMP/Pot server opener spacing (10-15 blocks, matching real servers where players buff Speed II / Strength II before clash).
+				plan.minDistance = 10.0f;
+				plan.maxDistance = 15.0f;
 			} else if (rng.nextFloat() < 0.20f) {
 				// 20% 360-degree spawns including ultra-close (0.2-1.4 block) pass-through drills so lost-track vanishes.
 				plan.maxBearingDeg = 180f;
