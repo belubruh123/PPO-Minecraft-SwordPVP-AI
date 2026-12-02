@@ -7,6 +7,7 @@ import dev.swordai.core.league.InverseDynamics;
 import dev.swordai.core.vision.ViewGeometry;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.resources.Identifier;
 import net.minecraft.server.*;
@@ -20,6 +21,7 @@ import net.minecraft.world.entity.projectile.throwableitemprojectile.ThrowableIt
 import net.minecraft.world.item.*;
 import net.minecraft.world.item.alchemy.PotionContents;
 import net.minecraft.world.item.alchemy.Potions;
+import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.*;
 import net.minecraft.world.level.gamerules.*;
 import net.minecraft.world.phys.AABB;
@@ -169,7 +171,7 @@ public final class ArenaServer {
 		s.activePilot = plan.pilot;
 		EpisodePlan.KitMode prevKit = s.activeKit;
 		s.activeKit = plan.kitMode != null ? plan.kitMode : EpisodePlan.KitMode.SWORD_ONLY;
-		s.activeNaturalRegen = s.activeKit == EpisodePlan.KitMode.SMP_FULL && plan.naturalRegen;
+		s.activeNaturalRegen = (s.activeKit == EpisodePlan.KitMode.SMP_FULL || s.activeKit == EpisodePlan.KitMode.POT_PVP) && plan.naturalRegen;
 		s.arena.level.getGameRules().set(GameRules.NATURAL_HEALTH_REGENERATION, s.activeNaturalRegen, s.server);
 		if (prevKit == EpisodePlan.KitMode.SMP_FULL || s.activeKit == EpisodePlan.KitMode.SMP_FULL) s.arena.clearWebs();
 		s.arena.setTerraced(plan.terraced && plan.scene == null);
@@ -201,7 +203,7 @@ public final class ArenaServer {
 			int sh = InventoryObs.findHotbarSlot(s.bot, dev.swordai.core.rl.ObsSpec.SF_SHIELD);
 			if (sh >= 0) { s.bot.setItemInHand(InteractionHand.OFF_HAND, s.bot.getInventory().getItem(sh).copy()); s.bot.getInventory().setItem(sh, ItemStack.EMPTY); }
 		}
-		s.placeBot(ax, az, yaw, plan.minDistance, plan.maxDistance, plan.maxBearingDeg);
+		s.placeBot(ax, az, ay, yaw, plan.minDistance, plan.maxDistance, plan.maxBearingDeg, plan.terraced && plan.scene == null);
 
 		if (plan.scene != null) {
 			double[] sc = placed(plan.scene, s.arena, plan.seed == 0L);
@@ -246,15 +248,19 @@ public final class ArenaServer {
 		if (v && bot != null) { if (activePilot != null) activePilot.idle(bot); else sparBot.idle(bot); }
 	}
 
-	private void placeBot(double ax, double az, float agentYaw, float minD, float maxD, float maxBear) {
-		double x = ax, z = az; boolean found = false;
-		for (int i = 0; i < 40 && !found; i++) {
+	private void placeBot(double ax, double az, double ay, float agentYaw, float minD, float maxD, float maxBear, boolean preferDiffY) {
+		double x = ax, z = az, fallX = ax, fallZ = az; boolean found = false, hasFallback = false;
+		for (int i = 0; i < 48 && !found; i++) {
 			double d = minD + rng.nextDouble() * Math.max(0, maxD - minD);
 			double rad = Math.toRadians(agentYaw + rng.nextDouble() * maxBear * (rng.nextBoolean() ? 1 : -1));
-			x = ax - Math.sin(rad) * d; z = az + Math.cos(rad) * d;
-			found = arena.inside(x, z, 1.5);
+			double cx = ax - Math.sin(rad) * d, cz = az + Math.cos(rad) * d;
+			if (!arena.inside(cx, cz, 1.5)) continue;
+			if (!hasFallback) { fallX = cx; fallZ = cz; hasFallback = true; }
+			if (!preferDiffY || i >= 28 || Math.abs(arena.surfaceY(cx, cz) - ay) >= 0.8) {
+				x = cx; z = cz; found = true;
+			}
 		}
-		if (!found) { x = arena.clampX(x); z = arena.clampZ(z); }
+		if (!found) { x = hasFallback ? fallX : arena.clampX(x); z = hasFallback ? fallZ : arena.clampZ(z); }
 		double by = arena.surfaceY(x, z);
 		float yaw = ViewGeometry.yawTo(ax - x, az - z);
 		bot.teleportTo(arena.level, x, by, z, Set.of(), yaw, 0f, true);
@@ -277,7 +283,7 @@ public final class ArenaServer {
 			if (c instanceof EntityPlayerMPFake) {
 				c.setGameMode(GameType.SURVIVAL); c.getInventory().clearContent();
 				equip(c, activeKit, false, rng); heal(c);
-				bot = c; ticksWithoutBot = 0; placeBot(arena.centerX, arena.centerZ, 0f, 4f, 4f, 0f);
+				bot = c; ticksWithoutBot = 0; placeBot(arena.centerX, arena.centerZ, arena.floorY, 0f, 4f, 4f, 0f, false);
 			} else {
 				if (++ticksWithoutBot > 400) shutdown("sparring bot never appeared");
 				else if (ticksWithoutBot % 100 == 0) spawnFake(botName, 4);
@@ -303,14 +309,18 @@ public final class ArenaServer {
 	}
 
 	/**
-	 * Equips Pure Sword, SMP Phase 1 (Sword/Axe/Shield/Gaps/Pots), or Stage 7 SMP_FULL
-	 * (+3 Ender Pearls, +3 Cobwebs, +1 Totem of Undying, +Steak/Swiftness), shuffling hotbar
-	 * slots 0..8 when {@code randomSlots} is true so the AlphaStar Pointer Head stays strictly order-invariant.
+	 * Equips Pure Sword, Pot PvP (Prot IV + offhand Steak/Empty, NO Shield + Splash Heal + Speed/Strength),
+	 * SMP Phase 1, or Stage 8 True SMP (Prot IV + randomized weapon tiers/Fire Aspect + Axe + Shield + 6 Gaps +
+	 * Speed II / Strength II / Fire Res [drinkable & splash] + Pearls + Cobwebs + Totem — ZERO Instant Health crutch!).
 	 */
 	private void equip(ServerPlayer p, EpisodePlan.KitMode kit, boolean randomSlots, Random r) {
 		Inventory inv = p.getInventory();
 		inv.clearContent();
 		p.setItemInHand(InteractionHand.OFF_HAND, ItemStack.EMPTY);
+
+		var enchReg = server.registryAccess().lookupOrThrow(Registries.ENCHANTMENT);
+		var prot4 = enchReg.getOrThrow(Enchantments.PROTECTION);
+		var fireAsp = enchReg.getOrThrow(Enchantments.FIRE_ASPECT);
 
 		Identifier sid = Identifier.tryParse(cfg.kitSword == null ? "" : cfg.kitSword);
 		Item sw = sid == null ? Items.AIR : BuiltInRegistries.ITEM.getValue(sid);
@@ -323,29 +333,57 @@ public final class ArenaServer {
 			}
 		}
 		int swordSlot = slots[0];
-		inv.setItem(swordSlot, sword);
+		boolean protArmor = false;
+		boolean netheriteArmor = false;
 
-		if (kit == EpisodePlan.KitMode.SMP_FULL) {
-			inv.setItem(slots[1], kitItem(Items.DIAMOND_AXE));
-			inv.setItem(slots[2], new ItemStack(Items.GOLDEN_APPLE, 3));
+		if (kit == EpisodePlan.KitMode.POT_PVP) {
+			protArmor = true;
+			inv.setItem(swordSlot, sword);
+			inv.setItem(slots[1], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			inv.setItem(slots[2], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
 			inv.setItem(slots[3], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
 			inv.setItem(slots[4], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
-			inv.setItem(slots[5], new ItemStack(Items.ENDER_PEARL, 3));
-			inv.setItem(slots[6], new ItemStack(Items.COBWEB, 3));
-			inv.setItem(slots[7], activeNaturalRegen
-					? new ItemStack(Items.COOKED_BEEF, 4)
-					: PotionContents.createItemStack(Items.SPLASH_POTION, Potions.SWIFTNESS));
+			Item spdForm = r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION;
+			Item strForm = r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION;
+			inv.setItem(slots[5], PotionContents.createItemStack(spdForm, Potions.STRONG_SWIFTNESS));
+			inv.setItem(slots[6], PotionContents.createItemStack(strForm, Potions.STRONG_STRENGTH));
+			// Real Pot-PvP servers put Steak (80%) or nothing (20%) in offhand — NEVER a Shield!
+			if (!randomSlots || r.nextFloat() < 0.80f) {
+				p.setItemInHand(InteractionHand.OFF_HAND, new ItemStack(Items.COOKED_BEEF, 16));
+			}
+			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.95f) ? swordSlot : slots[1 + r.nextInt(6)]);
+		} else if (kit == EpisodePlan.KitMode.SMP_FULL) {
+			protArmor = true;
+			// True SMP kit: randomized weapon tiers (Iron/Diamond/Netherite + 35% Fire Aspect I), NO Instant Health crutch!
+			float tierRoll = randomSlots ? r.nextFloat() : 0.5f;
+			Item swItem = tierRoll < 0.15f ? Items.IRON_SWORD : (tierRoll > 0.70f ? Items.NETHERITE_SWORD : Items.DIAMOND_SWORD);
+			Item axItem = tierRoll < 0.15f ? Items.IRON_AXE : (tierRoll > 0.70f ? Items.NETHERITE_AXE : Items.DIAMOND_AXE);
+			netheriteArmor = tierRoll > 0.70f;
+			ItemStack smpSword = kitItem(swItem);
+			if (randomSlots && r.nextFloat() < 0.35f) smpSword.enchant(fireAsp, 1);
+			inv.setItem(swordSlot, smpSword);
+			inv.setItem(slots[1], kitItem(axItem));
+			inv.setItem(slots[2], new ItemStack(Items.GOLDEN_APPLE, 6));
+			inv.setItem(slots[3], PotionContents.createItemStack(r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION, Potions.STRONG_SWIFTNESS));
+			inv.setItem(slots[4], PotionContents.createItemStack(r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION, Potions.STRONG_STRENGTH));
+			inv.setItem(slots[5], PotionContents.createItemStack(r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION, Potions.FIRE_RESISTANCE));
+			inv.setItem(slots[6], new ItemStack(Items.ENDER_PEARL, 3));
+			inv.setItem(slots[7], activeNaturalRegen && r.nextFloat() < 0.40f
+					? new ItemStack(Items.COOKED_BEEF, 8)
+					: new ItemStack(Items.COBWEB, 3));
 			ItemStack shield = kitItem(Items.SHIELD);
 			ItemStack totem = new ItemStack(Items.TOTEM_OF_UNDYING);
-			if (!randomSlots || r.nextFloat() < 0.80f) {
+			if (!randomSlots || r.nextFloat() < 0.85f) {
 				p.setItemInHand(InteractionHand.OFF_HAND, shield);
 				inv.setItem(slots[8], totem);
 			} else {
 				p.setItemInHand(InteractionHand.OFF_HAND, totem);
 				inv.setItem(slots[8], shield);
 			}
-			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.75f) ? swordSlot : slots[1 + r.nextInt(8)]);
+			// Start on Sword 95% of rounds so EVERY item switch must be initiated from Sword!
+			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.95f) ? swordSlot : slots[1 + r.nextInt(8)]);
 		} else if (kit == EpisodePlan.KitMode.SMP_PHASE1) {
+			inv.setItem(swordSlot, sword);
 			inv.setItem(slots[1], kitItem(Items.DIAMOND_AXE));
 			inv.setItem(slots[2], new ItemStack(Items.GOLDEN_APPLE, 3));
 			inv.setItem(slots[3], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
@@ -357,21 +395,24 @@ public final class ArenaServer {
 			} else {
 				inv.setItem(slots[6], shield);
 			}
-			// Start on sword 65% of the time, or another item 35% so pointer-switching & speed-pot starts get immediate experience.
-			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.65f) ? swordSlot : slots[1 + r.nextInt(5)]);
+			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.95f) ? swordSlot : slots[1 + r.nextInt(5)]);
 		} else {
+			inv.setItem(swordSlot, sword);
 			inv.setSelectedSlot(swordSlot);
 		}
 
-		Item[] armor = switch (cfg.kitArmor == null ? "diamond" : cfg.kitArmor) {
-			case "diamond" -> new Item[] {Items.DIAMOND_HELMET, Items.DIAMOND_CHESTPLATE, Items.DIAMOND_LEGGINGS, Items.DIAMOND_BOOTS};
-			case "netherite" -> new Item[] {Items.NETHERITE_HELMET, Items.NETHERITE_CHESTPLATE, Items.NETHERITE_LEGGINGS, Items.NETHERITE_BOOTS};
-			case "iron" -> new Item[] {Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_LEGGINGS, Items.IRON_BOOTS};
-			default -> null;
-		};
+		Item[] armor = netheriteArmor
+				? new Item[] {Items.NETHERITE_HELMET, Items.NETHERITE_CHESTPLATE, Items.NETHERITE_LEGGINGS, Items.NETHERITE_BOOTS}
+				: switch (cfg.kitArmor == null ? "diamond" : cfg.kitArmor) {
+					case "diamond" -> new Item[] {Items.DIAMOND_HELMET, Items.DIAMOND_CHESTPLATE, Items.DIAMOND_LEGGINGS, Items.DIAMOND_BOOTS};
+					case "netherite" -> new Item[] {Items.NETHERITE_HELMET, Items.NETHERITE_CHESTPLATE, Items.NETHERITE_LEGGINGS, Items.NETHERITE_BOOTS};
+					case "iron" -> new Item[] {Items.IRON_HELMET, Items.IRON_CHESTPLATE, Items.IRON_LEGGINGS, Items.IRON_BOOTS};
+					default -> null;
+				};
 		EquipmentSlot[] eq = {EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET};
 		for (int i = 0; i < eq.length; i++) {
 			ItemStack want = armor == null ? ItemStack.EMPTY : kitItem(armor[i]);
+			if (protArmor && !want.isEmpty()) want.enchant(prot4, 4);
 			if (!ItemStack.matches(p.getItemBySlot(eq[i]), want)) p.setItemSlot(eq[i], want);
 		}
 	}
@@ -380,6 +421,7 @@ public final class ArenaServer {
 
 	private static void heal(ServerPlayer p) {
 		p.stopUsingItem();
+		p.clearFire();
 		p.removeAllEffects();
 		p.setAbsorptionAmount(0f);
 		p.setHealth(p.getMaxHealth());
@@ -399,14 +441,15 @@ public final class ArenaServer {
 		float botShCd = bot != null ? InventoryObs.shieldCooldown(bot) : 0f;
 		boolean agShUp = agent != null && agent.isBlocking();
 		float agShCd = agent != null ? InventoryObs.shieldCooldown(agent) : 0f;
-		boolean hasSh = activeKit != EpisodePlan.KitMode.SWORD_ONLY;
+		boolean hasSh = activeKit == EpisodePlan.KitMode.SMP_PHASE1 || activeKit == EpisodePlan.KitMode.SMP_FULL;
+		boolean multiKit = activeKit != EpisodePlan.KitMode.SWORD_ONLY;
 		float botEffHp = bot == null ? 0f : (bot.getHealth() + bot.getAbsorptionAmount());
 		truth = new Truth(true, bot != null, bot == null ? null : bot.getUUID(), episodeId, hopId,
 				arena.centerX, arena.floorY, arena.centerZ, arena.radius,
 				botEffHp, bot == null ? 0f : bot.getAttackStrengthScale(0f),
 				bot != null && bot.isSprinting(), bot != null && bot.onGround(),
 				bot != null && !bot.onGround() && bot.getY() < bot.yo, agent != null && agent.isSprinting(),
-				botShUp, botShCd, agShUp, agShCd, hasSh, hasSh,
+				botShUp, botShCd, agShUp, agShCd, hasSh, multiKit,
 				server.getTickCount(), -1, 0, null);
 	}
 

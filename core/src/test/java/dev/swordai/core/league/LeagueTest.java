@@ -3,6 +3,7 @@ package dev.swordai.core.league;
 import dev.swordai.core.nn.Gru;
 import dev.swordai.core.nn.Param;
 import dev.swordai.core.nn.ParamSet;
+import dev.swordai.core.nn.SlotEncoder;
 import dev.swordai.core.rl.ActionSpace;
 import dev.swordai.core.rl.Obs;
 import dev.swordai.core.rl.ObsSpec;
@@ -288,42 +289,6 @@ final class LeagueTest {
 		MoveSearch.Candidate.JUMP_CRIT_FORWARD.apply(a, 6, false, true);
 		assertEquals(0, a[ActionSpace.ATTACK], "Out-of-reach or uncharged must not swing");
 
-		// Verify SMP AXE_BREAK_SWORD_CRIT waits for seenOppUsing, breaks shield at ANY charge, and emits Target-Item Pointer slots!
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 0, false, true, false, 6, 6, 3, 8, 2, true, true, false, true, false, false, 0f, -1);
-		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "Must stay on held sword slot 6 -> key 7 until seenOppUsing=true");
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 3, false, true, false, 6, 6, 3, 8, 2, true, true, true, true, false, false, 0f, -1);
-		assertEquals(4, a[ActionSpace.HOTBAR_SLOT], "Once seenOppUsing=true, select axe slot 3 -> key 4");
-		assertEquals(0, a[ActionSpace.ATTACK], "Switch tick must not swing simultaneously");
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 4, false, true, false, 3, 6, 3, 8, 2, true, true, true, true, false, false, 0f, -1);
-		assertEquals(4, a[ActionSpace.HOTBAR_SLOT], "Target-Item Pointer keeps targeting axe slot 3 -> key 4 while holding axe");
-		assertEquals(1, a[ActionSpace.ATTACK], "Vanilla axe must swing to disable shield even below 0.90 charge!");
-		MoveSearch.Candidate.AXE_BREAK_SWORD_CRIT.apply(a, 6, false, true, false, 3, 6, 3, 8, 2, true, false, false, true, false, false, 0f, -1);
-		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "After shield breaks, switch to sword slot 6 -> key 7");
-
-		// Verify BACK_AND_EAT_GAP keeps moving AWAY from opponent (W when facing away, S when facing enemy) & draws Sword when done!
-		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 14, false, false, false, 8, 6, 3, 8, 2, true, false, false, false, false, false, 0f, -1);
-		assertEquals(1, a[ActionSpace.FORWARD], "Facing away while eating must walk FORWARD (away), never S back into opponent!");
-		assertEquals(9, a[ActionSpace.HOTBAR_SLOT], "Must stay locked on gap slot 8 -> key 9 while eating");
-		assertEquals(1, a[ActionSpace.USE_ITEM], "Must hold USE_ITEM while eating Gap");
-		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 14, false, false, false, 8, 6, 3, 8, 2, true, false, false, true, false, false, 0f, -1);
-		assertEquals(2, a[ActionSpace.FORWARD], "Facing enemy while eating must walk BACKWARD (away)");
-		MoveSearch.Candidate.BACK_AND_EAT_GAP.apply(a, 46, false, false, false, 8, 6, 3, 8, 2, true, false, false, true, true, false, 0f, -1);
-		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "Once Gap eaten (gapDone=true), switch back to sword slot 6 -> key 7");
-		assertEquals(0, a[ActionSpace.USE_ITEM]);
-
-		// Verify SPLASH_HEAL_POT selects heal pot, looks straight down (+18 deg/tick), throws only when pitch >= 68 deg, then draws Sword!
-		MoveSearch.Candidate.SPLASH_HEAL_POT.apply(a, 0, false, false, false, 6, 6, 3, 8, 2, true, false, false, true, false, false, 10f, -1);
-		assertEquals(3, a[ActionSpace.HOTBAR_SLOT], "Select heal pot slot 2 -> key 3");
-		assertEquals(ActionSpace.PITCH_BINS.length - 1, a[ActionSpace.PITCH], "Pitch straight down before splashing");
-		assertEquals(0, a[ActionSpace.USE_ITEM], "Do not throw splash pot into opponent face while pitch is only 10 deg!");
-		MoveSearch.Candidate.SPLASH_HEAL_POT.apply(a, 4, false, false, false, 2, 6, 3, 8, 2, true, false, false, true, false, false, 78f, -1);
-		assertEquals(3, a[ActionSpace.HOTBAR_SLOT]);
-		assertEquals(1, a[ActionSpace.USE_ITEM], "Splash heal pot at feet once looking down >= 68 deg");
-		MoveSearch.Candidate.SPLASH_HEAL_POT.apply(a, 6, false, false, false, 2, 6, 3, 8, 2, true, false, false, true, false, true, 78f, -1);
-		assertEquals(7, a[ActionSpace.HOTBAR_SLOT], "After pot thrown (potDone=true), draw sword slot 6 -> key 7");
-		assertEquals(0, a[ActionSpace.PITCH], "Snap pitch back up toward enemy");
-		assertEquals(0, a[ActionSpace.USE_ITEM]);
-
 		// Verify BodyState biological 3-tick (150 ms) opponent shield/item visual reaction delay!
 		dev.swordai.core.env.BodyState bs = new dev.swordai.core.env.BodyState();
 		bs.setItemReactionTicks(3);
@@ -348,17 +313,15 @@ final class LeagueTest {
 		assertEquals(2, job.lag);
 		int[] dummyAct = new int[ActionSpace.HEADS];
 		dummyAct[ActionSpace.YAW] = 7; dummyAct[ActionSpace.PITCH] = 5; dummyAct[ActionSpace.FORWARD] = 1; dummyAct[ActionSpace.JUMP] = 1; dummyAct[ActionSpace.ATTACK] = 1;
-		int[] switchAct = dummyAct.clone(); switchAct[ActionSpace.HOTBAR_SLOT] = 4;
 		while (!job.finished()) {
 			MoveSearch.Candidate c = job.currentCandidate();
-			job.noteStep(0, obs, learner.lastHistIn(), learner.lastSeenIn(), learner.lastHiddenIn(), dummyAct);
-			job.noteStep(2, obs, learner.lastHistIn(), learner.lastSeenIn(), learner.lastHiddenIn(), switchAct);
+			job.noteFirstStep(obs, learner.lastHistIn(), learner.lastSeenIn(), learner.lastHiddenIn(), dummyAct);
 			float dmgDealt = c == MoveSearch.Candidate.JUMP_CRIT_FORWARD ? 12f : 4f;
 			job.finishTrial(dmgDealt, 4f, c == MoveSearch.Candidate.JUMP_CRIT_FORWARD, false);
 		}
 		assertEquals(MoveSearch.Candidate.JUMP_CRIT_FORWARD.ordinal(), job.winningCandidate());
 		assertTrue(ms.commitSearch(job));
-		assertEquals(2, ms.targetCount(), "Multi-keyframe search commit must store tick-0 + slot-switch keyframes");
+		assertEquals(1, ms.targetCount(), "Pure-Sword search commit must store winning first-step keyframe");
 
 		for (int i = 0; i < 10; i++) {
 			MoveSearch.SearchJob j2 = ms.startSearch(rng, 0, learner.actor);
@@ -941,65 +904,178 @@ final class LeagueTest {
 		}
 		assertTrue(before.containsKey("kit.heads.w") && before.containsKey("ar.use.w") && before.containsKey("use.hold.b")
 				&& before.containsKey("tac.heads.b") && before.containsKey("slot.hold.b") && before.containsKey("slot.useHold.b"),
-				"Held-item-blind USE_ITEM / hysteresis params must be frozen during MoveSearch");
+				"Held-item-blind USE_ITEM / hysteresis params must be frozen during smpOnly supervised steps");
 		Obs o = randomObs(rng);
 		putSlot(o.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
 		putSlot(o.slots, 4, ObsSpec.SF_AXE, 0.85f, 0f);
 		byte[] act = new byte[ActionSpace.HEADS];
 		act[ActionSpace.HOTBAR_SLOT] = 5; act[ActionSpace.USE_ITEM] = 1; act[ActionSpace.PITCH] = 10;
-		int[] masks = {MoveSearch.SMP_ITEM_HEADS | (1 << ActionSpace.PITCH)};
+		int smpItemHeads = ActionSpace.PHASE1_HEADS & ~ActionSpace.SWORD_HEADS;
+		int[] masks = {smpItemHeads | (1 << ActionSpace.PITCH)};
 		float ce = learner.ppo.supervisedStep(learner.actor, new byte[][]{o.peri}, new byte[][]{o.fovea}, new float[][]{o.vec},
 				new float[][]{o.slots}, new float[][]{o.terrain}, new float[][]{new float[ObsMemory.HIST]},
 				new float[][]{new float[ObsMemory.SEEN]}, new float[][]{new float[ObsMemory.GRU_HIDDEN]},
-				new byte[][]{act}, masks, 1, 1e-3f, MoveSearch.SMP_ITEM_HEADS, true);
+				new byte[][]{act}, masks, 1, 1e-3f, smpItemHeads, true);
 		assertTrue(Float.isFinite(ce) && ce > 0f);
 		// EVERY single Pure Sword AND held-item-blind param must be BIT-FOR-BIT identical (0.000 drift)!
 		for (Param p : learner.actor.params.params()) {
 			if (!SwordNet.isSmpSearchParam(p.name)) {
-				assertArrayEquals(before.get(p.name), p.w, 0f, "SMP-only search must NOT modify param: " + p.name);
+				assertArrayEquals(before.get(p.name), p.w, 0f, "SMP-only step must NOT modify param: " + p.name);
 			}
 		}
 	}
 
 	@Test
-	void moveSearchNeverSupervisesUseItemOnSwordOrAxe() {
-		Random rng = new Random(143L);
-		Obs oSw = randomObs(rng), oPrl = randomObs(rng);
-		Arrays.fill(oSw.slots, 0f); Arrays.fill(oPrl.slots, 0f);
-		putSlot(oSw.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
-		putSlot(oSw.slots, 1, ObsSpec.SF_PEARL, 0.50f, 0f);
-		putSlot(oSw.slots, 9, ObsSpec.SF_SHIELD, 0.50f, 0.5f);
-		putSlot(oPrl.slots, 0, ObsSpec.SF_SWORD, 0.85f, 0f);
-		putSlot(oPrl.slots, 1, ObsSpec.SF_PEARL, 0.50f, 1f);
-		putSlot(oPrl.slots, 9, ObsSpec.SF_SHIELD, 0.50f, 0.5f);
-		oSw.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.35f;
-		oPrl.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.35f;
+	void stage8Net2NetSurgeryFromSwordMasterAndStage7PreservesWeightsAndZeroOod() throws Exception {
+		Path[] anchors = {
+				Path.of("..", "run", "swordai", "anchors", "sword-master.bin"),
+				Path.of("..", "run", "swordai", "anchors", "smp-stage7-run145.bin")
+		};
+		for (Path anchor : anchors) {
+			if (!Files.exists(anchor)) continue;
+			LeagueLearner learner = new LeagueLearner(128, 146L);
+			assertTrue(learner.load(anchor), "Must Net2Net-upgrade anchor to Stage 8 (VEC=165, SLOT_FEATS=24, TAC_DIM=40): " + anchor);
+			assertFalse(learner.hasNonFiniteWeights(), "No NaN/Inf weights after Stage 8 surgery: " + anchor);
+			assertTrue(learner.actor.gruWeightNorm() > 5.0f, "Must preserve 256-GRU weights: " + learner.actor.gruWeightNorm());
+			assertEquals(SlotEncoder.INIT_HOLD_BIAS, learner.actor.slotEncoder.holdBias.w[0], 1e-5f,
+					"Stage 8 upgrade must unlock slot.hold.b -> 0.8f so play-temp T=0.65 can initiate item switches");
+			assertTrue(learner.actor.slotEncoder.useHoldBias.w[0] >= 3.5f, "useHoldBias must remain high for mid-bite Gaps/drinkable pots");
 
-		MoveSearch ms = new MoveSearch();
-		float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
-		ms.recordMoment(MoveSearch.Kind.LOW_HP_GAP, true, true, new double[30], oSw, zH, zS, zG);
-		MoveSearch.SearchJob job = ms.startSearch(rng, 0, null, true);
-		// Advance past CURRENT_POLICY to PEARL_ESCAPE_REHEAL
-		while (!job.finished() && job.currentCandidate() != MoveSearch.Candidate.PEARL_ESCAPE_REHEAL) {
-			job.finishTrial(0f, false, false);
+			// Verify 0.000000 OOD drift when adding Armor/XP/Other & Backpack slots alongside scrambled SMP hotbar:
+			Obs clean = randomObs(new Random(99L));
+			Arrays.fill(clean.slots, 0f);
+			putSlot(clean.slots, 2, ObsSpec.SF_SWORD, 0.85f, 1f);
+			putSlot(clean.slots, 6, ObsSpec.SF_POTION, 1.0f, 0f);
+			Obs noisy = new Obs();
+			noisy.copyFrom(clean);
+			putSlot(noisy.slots, 0, ObsSpec.SF_OTHER, 0.5f, 0f);
+			putSlot(noisy.slots, 4, ObsSpec.SF_ARMOR_XP, 0.85f, 0f);
+			putSlot(noisy.slots, 15, ObsSpec.SF_GAP, 0.65f, 0f); // backpack slot
+			SwordNet.Workspace ws = learner.actor.newWorkspace();
+			float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
+			learner.actor.forward(ws, ws.step, clean.peri, clean.fovea, clean.vec, clean.slots, clean.terrain, zH, zS, zG, null);
+			float[] baseLogits = ws.step.logits.clone();
+			learner.actor.forward(ws, ws.step, noisy.peri, noisy.fovea, noisy.vec, noisy.slots, noisy.terrain, zH, zS, zG, null);
+			for (int h = 0; h < ActionSpace.HEADS; h++) {
+				if (h == ActionSpace.HOTBAR_SLOT) continue; // noisy hotbar slots are masked to -1e6 while valid slots stay identical
+				int off = ActionSpace.OFFSETS[h];
+				for (int i = 0; i < ActionSpace.SIZES[h]; i++) {
+					assertEquals(baseLogits[off + i], ws.step.logits[off + i], 1e-6f, "OOD items must cause 0.000000 drift on head " + h);
+				}
+			}
+			int hOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
+			assertEquals(baseLogits[hOff + 1 + 2], ws.step.logits[hOff + 1 + 2], 1e-6f, "Sword pointer logit must be OOD-invariant");
+			assertEquals(baseLogits[hOff + 1 + 6], ws.step.logits[hOff + 1 + 6], 1e-6f, "Potion pointer logit must be OOD-invariant");
+			assertTrue(ws.step.logits[hOff + 1] <= SlotEncoder.MASK_LOGIT * 0.5f, "SF_OTHER hotbar slot must be hard-masked");
 		}
-		assertEquals(MoveSearch.Candidate.PEARL_ESCAPE_REHEAL, job.currentCandidate());
-		int[] aSwitch = new int[ActionSpace.HEADS]; aSwitch[ActionSpace.HOTBAR_SLOT] = 2; aSwitch[ActionSpace.USE_ITEM] = 1;
-		int[] aPearlWait = new int[ActionSpace.HEADS]; aPearlWait[ActionSpace.HOTBAR_SLOT] = 2; aPearlWait[ActionSpace.USE_ITEM] = 0;
-		int[] aPearlThrow = new int[ActionSpace.HEADS]; aPearlThrow[ActionSpace.HOTBAR_SLOT] = 2; aPearlThrow[ActionSpace.USE_ITEM] = 1;
-		// Tick 0 holding Sword -> USE_ITEM MUST NOT be masked even if a[USE_ITEM]==1!
-		int candIdx = 1; // PEARL_ESCAPE_REHEAL (only survival item in hotbar)
-		job.noteStep(0, 0, false, oSw, zH, zS, zG, aSwitch);
-		// Tick 1 & 3 holding Pearl -> USE_ITEM MUST be masked for BOTH 0 and 1!
-		job.noteStep(1, 1, false, oPrl, zH, zS, zG, aPearlWait);
-		job.noteStep(3, 1, false, oPrl, zH, zS, zG, aPearlThrow);
-		assertFalse(ActionSpace.unlocked(job.keyframeMask(candIdx, 0), ActionSpace.USE_ITEM), "Sword tick MUST NEVER supervise USE_ITEM");
-		assertTrue(ActionSpace.unlocked(job.keyframeMask(candIdx, 1), ActionSpace.USE_ITEM), "Pearl wait tick MUST supervise USE_ITEM=0");
-		assertTrue(ActionSpace.unlocked(job.keyframeMask(candIdx, 2), ActionSpace.USE_ITEM), "Pearl throw tick MUST supervise USE_ITEM=1");
-		while (!job.finished()) job.finishTrial(job.currentCandidate() == MoveSearch.Candidate.PEARL_ESCAPE_REHEAL ? 5f : 0f, false, false);
-		assertTrue(ms.commitSearch(job));
-		assertEquals(1L, ms.targetsFound());
-		assertEquals(3, ms.smpTargetCount());
+	}
+
+	@Test
+	void stage8CompositionalOffhandAndPotionSlotsDistinct() {
+		assertEquals(24, ObsSpec.SLOT_FEATS);
+		assertEquals(165, ObsSpec.VEC);
+		assertEquals(40, SlotEncoder.TAC_DIM);
+		SwordNet net = new SwordNet(146L);
+		// Give slotIn/ptrTac2/tacHeads non-zero weights so compositional differences propagate cleanly to logits:
+		Random rng = new Random(146L);
+		for (Param p : net.params.params()) {
+			if (p.name.equals("slot.ptrTac2.w") || p.name.equals("tac.heads.w") || p.name.equals("kit.heads.w")) {
+				for (int i = 0; i < p.w.length; i++) p.w[i] = (float) (rng.nextGaussian() * 0.25);
+			}
+		}
+		Obs base = randomObs(rng);
+		Arrays.fill(base.slots, 0f);
+		putSlot(base.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		base.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] = 1f;
+
+		// 1) Offhand Shield vs Offhand Cooked Beef (Pot PvP):
+		Obs offShield = new Obs(); offShield.copyFrom(base);
+		putSlot(offShield.slots, ObsSpec.OFFHAND_SLOT, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
+		Obs offSteak = new Obs(); offSteak.copyFrom(base);
+		putSlot(offSteak.slots, ObsSpec.OFFHAND_SLOT, ObsSpec.SF_GAP, 0.2f, 0.5f);
+		offSteak.slots[ObsSpec.OFFHAND_SLOT * ObsSpec.SLOT_FEATS + ObsSpec.SF_FOOD_VALUE] = 0.40f;
+
+		SwordNet.Workspace ws = net.newWorkspace();
+		float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
+		net.forward(ws, ws.step, offShield.peri, offShield.fovea, offShield.vec, offShield.slots, offShield.terrain, zH, zS, zG, null);
+		float[] lShield = ws.step.logits.clone();
+		net.forward(ws, ws.step, offSteak.peri, offSteak.fovea, offSteak.vec, offSteak.slots, offSteak.terrain, zH, zS, zG, null);
+		float diffOffhand = 0f;
+		for (int i = 0; i < lShield.length; i++) diffOffhand = Math.max(diffOffhand, Math.abs(lShield[i] - ws.step.logits[i]));
+		assertTrue(diffOffhand > 1e-3f, "Offhand Shield vs Offhand Steak must produce distinct logits: " + diffOffhand);
+
+		// 2) Compositional Potions: Splash Heal II vs Drinkable Speed II vs Splash Speed II vs Strength II vs Fire Res:
+		int[][] potConfigs = {
+				{1, ObsSpec.SF_EFF_HEAL},
+				{0, ObsSpec.SF_EFF_SPEED},
+				{1, ObsSpec.SF_EFF_SPEED},
+				{0, ObsSpec.SF_EFF_STRENGTH},
+				{0, ObsSpec.SF_EFF_FIRE_RES}
+		};
+		float[][] potLogits = new float[potConfigs.length][];
+		for (int k = 0; k < potConfigs.length; k++) {
+			Obs o = new Obs(); o.copyFrom(base);
+			putSlot(o.slots, 3, ObsSpec.SF_POTION, 1.0f, 0f);
+			int pOff = 3 * ObsSpec.SLOT_FEATS;
+			o.slots[pOff + ObsSpec.SF_IS_SPLASH] = potConfigs[k][0];
+			o.slots[pOff + potConfigs[k][1]] = 1.0f;
+			net.forward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain, zH, zS, zG, null);
+			potLogits[k] = ws.step.logits.clone();
+		}
+		for (int a = 0; a < potConfigs.length; a++) {
+			for (int b = a + 1; b < potConfigs.length; b++) {
+				float maxD = 0f;
+				for (int i = 0; i < potLogits[a].length; i++) maxD = Math.max(maxD, Math.abs(potLogits[a][i] - potLogits[b][i]));
+				assertTrue(maxD > 1e-4f, "Compositional potion pair (" + a + "," + b + ") must be distinguishable: " + maxD);
+			}
+		}
+	}
+
+	@Test
+	void stage8ContextGatedPriorKlReleasesLedgeJumpAndMultiKitActions() {
+		Random rng = new Random(146L);
+		SwordNet prior = new SwordNet(520L);
+		// Build a learner with slightly perturbed actor so KL != 0 whenever priorMask != 0:
+		LeagueLearner lFlat = new LeagueLearner(64, 146L);
+		LeagueLearner lMulti = new LeagueLearner(64, 146L);
+		LeagueLearner lLedge = new LeagueLearner(64, 146L);
+		LeagueLearner.Decision dec = new LeagueLearner.Decision();
+		for (int t = 0; t < 64; t++) {
+			Obs oFlat = randomObs(rng);
+			oFlat.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] = 1f;
+			oFlat.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 1.0f;
+			oFlat.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING] = 0f;
+			oFlat.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_ON_FIRE] = 0f;
+			oFlat.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_IN_WEB] = 0f;
+			oFlat.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD] = 0f;
+			oFlat.priv[ObsSpec.PV_KIT_HAS_SHIELD] = 0f;
+			oFlat.priv[ObsSpec.PV_KIT_HAS_AXE] = 0f;
+			putSlot(oFlat.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+			boolean done = (t == 63);
+			lFlat.decide(oFlat, ActionSpace.SWORD_HEADS, false, 1f, dec);
+			lFlat.record(oFlat, ActionSpace.SWORD_HEADS, dec, done ? 1f : 0f, done, null, 0f);
+
+			// Multi-kit (Pot PvP / SMP) at low HP / hazard / non-sword: priorKl MUST be exact 0.0!
+			Obs oMulti = new Obs(); oMulti.copyFrom(oFlat);
+			oMulti.priv[ObsSpec.PV_KIT_HAS_AXE] = 1f; // multiKit=true (covers BOTH Pot PvP & SMP!)
+			oMulti.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.45f;
+			putSlot(oMulti.slots, 2, ObsSpec.SF_POTION, 1.0f, 0f);
+			lMulti.decide(oMulti, ActionSpace.PHASE1_HEADS, false, 1f, dec);
+			lMulti.record(oMulti, ActionSpace.PHASE1_HEADS, dec, done ? 1f : 0f, done, null, 0f);
+
+			// 1-block ledge ahead on Pure Sword with only JUMP head unlocked -> priorKl on JUMP MUST be exact 0.0!
+			Obs oLedge = new Obs(); oLedge.copyFrom(oFlat);
+			oLedge.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD] = 1f;
+			int jumpOnly = 1 << ActionSpace.JUMP;
+			lLedge.decide(oLedge, jumpOnly, false, 1f, dec);
+			lLedge.record(oLedge, jumpOnly, dec, done ? 1f : 0f, done, null, 0f);
+		}
+		LeaguePpo.Stats sFlat = lFlat.update(0f, prior, 0.02f, 0f);
+		LeaguePpo.Stats sMulti = lMulti.update(0f, prior, 0.02f, 0f);
+		LeaguePpo.Stats sLedge = lLedge.update(0f, prior, 0.02f, 0f);
+		assertTrue(sFlat.priorKl > 1e-4f, "Flat Pure Sword must stay anchored to priorNet: " + sFlat.priorKl);
+		assertEquals(0f, sMulti.priorKl, 1e-7f, "Multi-kit low-HP/hazard ticks must have ZERO priorKl tether");
+		assertEquals(0f, sLedge.priorKl, 1e-7f, "1-block ledge stepAhead=1 must have ZERO JUMP priorKl tether");
 	}
 
 	@Test

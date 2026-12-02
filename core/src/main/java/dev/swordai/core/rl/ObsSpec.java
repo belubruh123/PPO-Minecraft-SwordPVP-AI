@@ -15,7 +15,11 @@ public final class ObsSpec {
 	public static final int SF_SWORD = 1, SF_AXE = 2, SF_SHIELD = 3, SF_GAP = 4, SF_POTION = 5;
 	public static final int SF_PEARL = 6, SF_WEB = 7, SF_TOTEM = 8, SF_ARMOR_XP = 9, SF_OTHER = 10;
 	public static final int SF_TIER = 11, SF_COUNT = 12, SF_DURABILITY = 13, SF_COOLDOWN = 14, SF_SELECTED = 15;
-	public static final int SLOT_FEATS = 16;
+	// Stage 8 compositional functional item/potion/food physics (directly from vanilla tooltip/DataComponents — zero hardcoded IDs!)
+	public static final int SF_IS_SPLASH = 16, SF_EFF_HEAL = 17, SF_EFF_SPEED = 18, SF_EFF_STRENGTH = 19;
+	public static final int SF_EFF_FIRE_RES = 20, SF_EFF_REGEN_RES = 21, SF_EFF_DEBUFF = 22, SF_FOOD_VALUE = 23;
+	public static final int LEGACY_SLOT_FEATS = 16;
+	public static final int SLOT_FEATS = 24;
 	public static final int SLOTS_SIZE = TOTAL_SLOTS * SLOT_FEATS;
 
 	// Egocentric yaw-aligned 5x5 local terrain heightmap + hazard scan (Rudin et al. CoRL 2022 / ANYmal height-scan):
@@ -57,10 +61,14 @@ public final class ObsSpec {
 	public static final int SC_MEM_SIN_YAW = 51, SC_MEM_COS_YAW = 52, SC_MEM_DIST = 53, SC_MEM_AGE = 54;
 	public static final int SC_RAY_CENTER = 55, SC_RAY_LEFT = 56, SC_RAY_RIGHT = 57;
 	public static final int SC_HUNGER = 58, SC_SATURATION = 59, SC_ABSORPTION = 60;
+	// Stage 8 human-visible HUD active status-effect timers + immediate hazard/ledge awareness
+	public static final int SC_OWN_SPEED = 61, SC_OWN_STRENGTH = 62, SC_OWN_FIRE_RES = 63, SC_OWN_REGEN = 64;
+	public static final int SC_OWN_ON_FIRE = 65, SC_OWN_IN_WEB = 66, SC_STEP_AHEAD = 67;
 	public static final int LEGACY_SCALARS = 38;
 	public static final int STAGE6_SCALARS = 51;
-	public static final int SCALARS = 61;
-	public static final int[] SCALARS_BEFORE = {16, 21, 23, 25, 26, 27, 30, 38, 51};
+	public static final int STAGE7_SCALARS = 61;
+	public static final int SCALARS = 68;
+	public static final int[] SCALARS_BEFORE = {16, 21, 23, 25, 26, 27, 30, 38, 51, 61};
 
 	public static final int VEC_STATS = 0;
 	public static final int VEC_SCALARS = VEC_STATS + STATS * STAT_FRAMES;
@@ -75,6 +83,10 @@ public final class ObsSpec {
 	public static final int STAGE6_VEC_LAST_ACTION = VEC_SCALARS + STAGE6_SCALARS;
 	public static final int STAGE6_VEC_HEAD_MASK = STAGE6_VEC_LAST_ACTION + ActionSpace.TOTAL_LOGITS;
 	public static final int STAGE6_VEC = STAGE6_VEC_HEAD_MASK + ActionSpace.HEADS;
+
+	public static final int STAGE7_VEC_LAST_ACTION = VEC_SCALARS + STAGE7_SCALARS;
+	public static final int STAGE7_VEC_HEAD_MASK = STAGE7_VEC_LAST_ACTION + ActionSpace.TOTAL_LOGITS;
+	public static final int STAGE7_VEC = STAGE7_VEC_HEAD_MASK + ActionSpace.HEADS;
 
 	// Privileged critic inputs (training only)
 	public static final int PV_YAW_ERR = 0, PV_PITCH_ERR = 1, PV_REACH_DIST = 2;

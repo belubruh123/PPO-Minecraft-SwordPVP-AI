@@ -20,10 +20,15 @@ public final class SlotEncoder {
 	public static final int KIT_DIM = 2 * SLOT_DIM;
 	public static final int STAGE6_TAC_DIM = 16;
 	public static final int STAGE7A_TAC_DIM = 24;
-	public static final int TAC_DIM = 32;
-	/** Soft-capping bounds (Gemma/AlphaZero logit tanh cap): main trunk is bounded to +/-1.5 so it can NEVER drown out the +/-4.0 tactical MLP! */
+	public static final int STAGE7_TAC_DIM = 32;
+	public static final int TAC_DIM = 40;
+	/** Soft-capping bounds (Gemma/AlphaZero logit tanh cap): main trunk is bounded to +/-1.5 so it can NEVER drown out the +/-6.0 tactical MLP! */
 	public static final float C_MAIN = 1.5f;
-	public static final float C_TAC = 4.0f;
+	public static final float C_TAC = 6.0f;
+	/** Default calm hold-current-slot hysteresis bias (gentle +0.8 so play-temp T=0.65 can actively initiate mid-fight item switches!). */
+	public static final float INIT_HOLD_BIAS = 0.8f;
+	/** Default mid-use hysteresis bias (+5.5 on top of +0.8 holdBias = +6.3 total so 32-tick Golden Apples & Drinkable Potions finish cleanly!). */
+	public static final float INIT_USE_HOLD_BIAS = 5.5f;
 	/** AlphaStar invalid-action mask logit for empty or untrained hotbar slots (finite even after /PLAY_TEMP). */
 	public static final float MASK_LOGIT = -1e6f;
 	private static final float INV_SQRT_D = (float) (1.0 / Math.sqrt(SLOT_DIM));
@@ -48,14 +53,14 @@ public final class SlotEncoder {
 		Arrays.fill(slotIn.bias.w, 0.05f);
 		slotKey = new Dense(ps, name + ".key", SLOT_DIM, SLOT_DIM, rng, 1f);
 		slotAttn = new Dense(ps, name + ".attn", SLOT_DIM, 1, rng, 0.1f);
-		// Bounded Dual-Tanh Target-Item Pointer: C_MAIN=1.5, C_TAC=4.0, holdBias=+3.6f, useHoldBias=+3.8f (protects mid-bite Gaps/Food!).
+		// Bounded Dual-Tanh Target-Item Pointer: C_MAIN=1.5, C_TAC=6.0, holdBias=+0.8f (unlocked for play-temp switching!), useHoldBias=+3.8f (protects 32t Gaps/drinkable pots!).
 		ptrQuery = new Dense(ps, name + ".ptrQ", topWidth, SLOT_DIM, rng, 0f);
 		ptrTac1 = new Dense(ps, name + ".ptrTac1", TAC_DIM, SLOT_DIM, rng, relu);
 		ptrTac2 = new Dense(ps, name + ".ptrTac2", SLOT_DIM, SLOT_DIM, rng, 0f);
 		holdBias = ps.add(name + ".hold.b", 1);
-		holdBias.w[0] = 3.6f;
+		holdBias.w[0] = INIT_HOLD_BIAS;
 		useHoldBias = ps.add(name + ".useHold.b", 1);
-		useHoldBias.w[0] = 3.8f;
+		useHoldBias.w[0] = INIT_USE_HOLD_BIAS;
 	}
 
 	/** Strict trained Stage-7 SMP item filter: allows Sword/Axe/Shield/Gap+Food/Potion/Pearl/Web/Totem; masks Armor/XP/Other & backpack (0.000% OOD drift). */

@@ -38,22 +38,33 @@ public final class InventoryObs {
 	public static boolean isWeb(ItemStack s) { return !s.isEmpty() && s.is(Items.COBWEB); }
 	public static boolean isTotem(ItemStack s) { return !s.isEmpty() && s.is(Items.TOTEM_OF_UNDYING); }
 
-	/** Encodes potion functional class into SF_TIER so SlotEncoder cleanly distinguishes Heal, Strength, Speed, Utility, and Debuff potions. */
+	/** Encodes potion functional class into SF_TIER (legacy scalar alongside full Stage 8 multi-hot effect channels SF_IS_SPLASH..SF_EFF_DEBUFF). */
 	public static float potionKindTier(ItemStack s) {
 		PotionContents pc = s.get(DataComponents.POTION_CONTENTS);
 		if (pc == null) return 0.20f;
 		for (MobEffectInstance eff : pc.getAllEffects()) {
 			if (eff.getEffect().equals(MobEffects.INSTANT_HEALTH) || eff.getEffect().equals(MobEffects.REGENERATION)) return 1.0f;
-			if (eff.getEffect().equals(MobEffects.STRENGTH)) return 0.70f;
-			if (eff.getEffect().equals(MobEffects.SPEED)) return 0.40f;
+			if (eff.getEffect().equals(MobEffects.STRENGTH)) return 0.75f;
+			if (eff.getEffect().equals(MobEffects.SPEED)) return 0.50f;
+			if (eff.getEffect().equals(MobEffects.FIRE_RESISTANCE) || eff.getEffect().equals(MobEffects.RESISTANCE)) return 0.35f;
 			if (eff.getEffect().equals(MobEffects.INSTANT_DAMAGE) || eff.getEffect().equals(MobEffects.POISON)
 					|| eff.getEffect().equals(MobEffects.SLOWNESS) || eff.getEffect().equals(MobEffects.WEAKNESS)) return 0.10f;
 		}
 		return 0.20f;
 	}
 
-	public static boolean isHealPot(ItemStack s) { return isSplashPotion(s) && potionKindTier(s) >= 0.95f; }
-	public static boolean isSpeedPot(ItemStack s) { return isSplashPotion(s) && potionKindTier(s) >= 0.35f && potionKindTier(s) <= 0.45f; }
+	public static boolean isHealPot(ItemStack s) { return isSplashPotion(s) && hasEffect(s, MobEffects.INSTANT_HEALTH); }
+	public static boolean isSpeedPot(ItemStack s) { return isPotion(s) && hasEffect(s, MobEffects.SPEED); }
+	public static boolean isStrengthPot(ItemStack s) { return isPotion(s) && hasEffect(s, MobEffects.STRENGTH); }
+	public static boolean isFireResPot(ItemStack s) { return isPotion(s) && hasEffect(s, MobEffects.FIRE_RESISTANCE); }
+
+	public static boolean hasEffect(ItemStack s, net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect> target) {
+		if (s == null || s.isEmpty()) return false;
+		PotionContents pc = s.get(DataComponents.POTION_CONTENTS);
+		if (pc == null) return false;
+		for (MobEffectInstance eff : pc.getAllEffects()) if (eff.getEffect().equals(target)) return true;
+		return false;
+	}
 
 	public static int findHealPotSlot(Player p) {
 		Inventory inv = p.getInventory();
@@ -65,6 +76,37 @@ public final class InventoryObs {
 		Inventory inv = p.getInventory();
 		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isSpeedPot(inv.getItem(i))) return i;
 		return -1;
+	}
+
+	public static int findStrengthPotSlot(Player p) {
+		Inventory inv = p.getInventory();
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isStrengthPot(inv.getItem(i))) return i;
+		return -1;
+	}
+
+	public static int findFireResPotSlot(Player p) {
+		Inventory inv = p.getInventory();
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isFireResPot(inv.getItem(i))) return i;
+		return -1;
+	}
+
+	/** Populates Stage 8 human-visible HUD status-effect timers + immediate fire/web/1-block-ledge scalars identically on client and server. */
+	public static void fillHudEffects(Player p, float[] terrain, dev.swordai.core.env.BodyState b) {
+		b.ownSpeed = effectFrac(p, MobEffects.SPEED, 1200f);
+		b.ownStrength = effectFrac(p, MobEffects.STRENGTH, 1200f);
+		b.ownFireRes = effectFrac(p, MobEffects.FIRE_RESISTANCE, 1200f);
+		b.ownRegen = effectFrac(p, MobEffects.REGENERATION, 400f);
+		b.ownOnFire = p.isOnFire();
+		b.ownInWeb = terrain != null && terrain[ObsSpec.TERRAIN_CELLS + 12] >= 0.9f;
+		float ahead = terrain != null ? terrain[3 * ObsSpec.TERRAIN_GRID + 2] : 0f;
+		b.stepAhead = ahead >= 0.4f && ahead <= 0.75f;
+	}
+
+	private static float effectFrac(Player p, net.minecraft.core.Holder<net.minecraft.world.effect.MobEffect> eff, float normTicks) {
+		MobEffectInstance inst = p.getEffect(eff);
+		if (inst == null) return 0f;
+		int d = inst.getDuration();
+		return d < 0 ? 1f : Math.min(1f, Math.max(0.05f, d / normTicks));
 	}
 
 	public static int countPotions(Player p) {
@@ -158,6 +200,32 @@ public final class InventoryObs {
 				? Math.max(0f, 1f - (float) s.getDamageValue() / Math.max(1, s.getMaxDamage())) : 1f;
 		out[off + ObsSpec.SF_COOLDOWN] = cds.getCooldownPercent(s, 0f);
 		out[off + ObsSpec.SF_SELECTED] = selected;
+		// Stage 8 compositional functional physics channels (splash vs drinkable, multi-hot potion/gap effects, food nutrition)
+		if (s.getItem() instanceof ThrowablePotionItem) out[off + ObsSpec.SF_IS_SPLASH] = 1f;
+		PotionContents pc = s.get(DataComponents.POTION_CONTENTS);
+		if (pc != null) {
+			for (MobEffectInstance eff : pc.getAllEffects()) {
+				float amp = Math.min(1f, (eff.getAmplifier() + 1) * 0.5f);
+				var e = eff.getEffect();
+				if (e.equals(MobEffects.INSTANT_HEALTH)) out[off + ObsSpec.SF_EFF_HEAL] = Math.max(out[off + ObsSpec.SF_EFF_HEAL], amp);
+				else if (e.equals(MobEffects.SPEED)) out[off + ObsSpec.SF_EFF_SPEED] = Math.max(out[off + ObsSpec.SF_EFF_SPEED], amp);
+				else if (e.equals(MobEffects.STRENGTH)) out[off + ObsSpec.SF_EFF_STRENGTH] = Math.max(out[off + ObsSpec.SF_EFF_STRENGTH], amp);
+				else if (e.equals(MobEffects.FIRE_RESISTANCE)) out[off + ObsSpec.SF_EFF_FIRE_RES] = 1f;
+				else if (e.equals(MobEffects.REGENERATION) || e.equals(MobEffects.RESISTANCE) || e.equals(MobEffects.ABSORPTION))
+					out[off + ObsSpec.SF_EFF_REGEN_RES] = Math.max(out[off + ObsSpec.SF_EFF_REGEN_RES], amp);
+				else if (e.equals(MobEffects.INSTANT_DAMAGE) || e.equals(MobEffects.POISON) || e.equals(MobEffects.SLOWNESS) || e.equals(MobEffects.WEAKNESS))
+					out[off + ObsSpec.SF_EFF_DEBUFF] = 1f;
+			}
+		}
+		if (s.is(Items.ENCHANTED_GOLDEN_APPLE)) {
+			out[off + ObsSpec.SF_EFF_HEAL] = 1f; out[off + ObsSpec.SF_EFF_REGEN_RES] = 1f; out[off + ObsSpec.SF_EFF_FIRE_RES] = 1f;
+		} else if (s.is(Items.GOLDEN_APPLE)) {
+			out[off + ObsSpec.SF_EFF_HEAL] = 0.6f; out[off + ObsSpec.SF_EFF_REGEN_RES] = 0.6f;
+		}
+		var food = s.get(DataComponents.FOOD);
+		if (food != null) {
+			out[off + ObsSpec.SF_FOOD_VALUE] = Math.min(1f, food.nutrition() / 8f);
+		}
 	}
 
 	public static int categoryOf(ItemStack s) {

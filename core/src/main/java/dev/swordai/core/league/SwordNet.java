@@ -247,7 +247,7 @@ public final class SwordNet {
 		sc.tacIn[21] = Math.max(vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_LEFT], vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_RIGHT]);
 		sc.tacIn[22] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_SINCE_HIT_TAKEN];
 		sc.tacIn[23] = Math.max(0f, 0.45f - hp) * 2.5f;
-		// Exact selected-item + offhand cues (permutation-invariant!) so tacHeads/ptrTac NEVER confuse holding Pearl/Pot/Web/Gap/Totem with Sword+Shield!
+		// Exact selected-item + offhand + Stage 8 compositional HUD/splash/ledge cues (100% permutation-invariant!)
 		Arrays.fill(sc.tacIn, 24, SlotEncoder.TAC_DIM, 0f);
 		boolean heldAxeSlot = false;
 		for (int slIdx = 0; slIdx < ObsSpec.HOTBAR_SLOTS; slIdx++) {
@@ -260,6 +260,7 @@ public final class SwordNet {
 				sc.tacIn[27] = sl[off + ObsSpec.SF_WEB];
 				sc.tacIn[28] = sl[off + ObsSpec.SF_TOTEM];
 				sc.tacIn[31] = sl[off + ObsSpec.SF_COOLDOWN];
+				sc.tacIn[39] = sl[off + ObsSpec.SF_IS_SPLASH];
 				break;
 			}
 		}
@@ -267,7 +268,14 @@ public final class SwordNet {
 		if (sl[ohOff + ObsSpec.SF_PRESENT] >= 0.5f) {
 			sc.tacIn[29] = sl[ohOff + ObsSpec.SF_SHIELD];
 			sc.tacIn[30] = sl[ohOff + ObsSpec.SF_TOTEM];
+			sc.tacIn[32] = sl[ohOff + ObsSpec.SF_FOOD_VALUE];
 		}
+		sc.tacIn[33] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_SPEED];
+		sc.tacIn[34] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_STRENGTH];
+		sc.tacIn[35] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_FIRE_RES];
+		sc.tacIn[36] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_ON_FIRE];
+		sc.tacIn[37] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_IN_WEB];
+		sc.tacIn[38] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD];
 		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.ownUsing, sc.base, sc.slotCache);
 		// Dedicated SMP tactical auxiliary head: gated strictly on holding a non-Sword SMP item (Axe/Gap/Pot/Pearl/Web/Totem) so Pot/Web PITCH-down & consumable USE can NEVER leak into Pure Sword or Sword+Shield melee!
 		sc.heldSmpItem = heldAxeSlot || sc.tacIn[7] >= 0.5f || sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f

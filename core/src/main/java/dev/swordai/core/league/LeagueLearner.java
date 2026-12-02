@@ -251,13 +251,26 @@ public final class LeagueLearner {
 				continue;
 			}
 			float[] sw = a[0], sm = a[1], sv = a[2];
+			// When upgrading an older Stage 6/7 checkpoint into Stage 8, unlock legacy +3.68 holdBias prison -> +0.8f while raising useHoldBias -> +5.5f so 32t Gaps/Drinkable Pots finish cleanly!
+			if (p.name.equals("slot.hold.b") && savedVec < ObsSpec.VEC) {
+				p.w[0] = SlotEncoder.INIT_HOLD_BIAS;
+				zeroMoments(p);
+				p.bornAt = actor.params.adamSteps;
+				continue;
+			}
+			if (p.name.equals("slot.useHold.b") && savedVec < ObsSpec.VEC) {
+				p.w[0] = Math.max(sw[0], SlotEncoder.INIT_USE_HOLD_BIAS);
+				zeroMoments(p);
+				p.bornAt = actor.params.adamSteps;
+				continue;
+			}
 			if (sw.length == p.w.length) {
 				System.arraycopy(sw, 0, p.w, 0, p.w.length);
 				System.arraycopy(sm, 0, p.m, 0, p.m.length);
 				System.arraycopy(sv, 0, p.v, 0, p.v.length);
 				continue;
 			}
-			// 1a. Vec input layers from Stage 5 Sword (115 -> 158)
+			// 1a. Vec input layers from Stage 5 Sword (115 -> 165)
 			if ((p.name.equals("vec.dense.w") || p.name.equals("vec.wide.w")) && savedVec == ObsSpec.LEGACY_VEC) {
 				int cols = p.w.length / ObsSpec.VEC;
 				if (sw.length == savedVec * cols) {
@@ -267,17 +280,23 @@ public final class LeagueLearner {
 					copyRows(sw, sm, sv, p, ObsSpec.LEGACY_VEC_HEAD_MASK, ObsSpec.VEC_HEAD_MASK, ActionSpace.LEGACY_HEADS, cols);
 				}
 			}
-			// 1b. Vec input layers from Stage 6 SMP (148 -> 158): copy stats+51 scalars, zero 10 new Stage 7 scalars, shift lastAction(54) + headMask(11)!
-			else if ((p.name.equals("vec.dense.w") || p.name.equals("vec.wide.w")) && savedVec == ObsSpec.STAGE6_VEC) {
+			// 1b. Vec input layers from Stage 6 SMP (148 -> 165) or Stage 7 SMP (158 -> 165): preserve existing scalars, zero new Stage 8 HUD scalars, shift lastAction + headMask!
+			else if ((p.name.equals("vec.dense.w") || p.name.equals("vec.wide.w")) && (savedVec == ObsSpec.STAGE6_VEC || savedVec == ObsSpec.STAGE7_VEC)) {
 				int cols = p.w.length / ObsSpec.VEC;
 				if (sw.length == savedVec * cols) {
+					boolean s6 = savedVec == ObsSpec.STAGE6_VEC;
 					zeroParam(p);
-					copyRows(sw, sm, sv, p, 0, 0, ObsSpec.VEC_SCALARS + ObsSpec.STAGE6_SCALARS, cols);
-					copyRows(sw, sm, sv, p, ObsSpec.STAGE6_VEC_LAST_ACTION, ObsSpec.VEC_LAST_ACTION, ActionSpace.TOTAL_LOGITS, cols);
-					copyRows(sw, sm, sv, p, ObsSpec.STAGE6_VEC_HEAD_MASK, ObsSpec.VEC_HEAD_MASK, ActionSpace.HEADS, cols);
+					copyRows(sw, sm, sv, p, 0, 0, ObsSpec.VEC_SCALARS + (s6 ? ObsSpec.STAGE6_SCALARS : ObsSpec.STAGE7_SCALARS), cols);
+					copyRows(sw, sm, sv, p, s6 ? ObsSpec.STAGE6_VEC_LAST_ACTION : ObsSpec.STAGE7_VEC_LAST_ACTION, ObsSpec.VEC_LAST_ACTION, ActionSpace.TOTAL_LOGITS, cols);
+					copyRows(sw, sm, sv, p, s6 ? ObsSpec.STAGE6_VEC_HEAD_MASK : ObsSpec.STAGE7_VEC_HEAD_MASK, ObsSpec.VEC_HEAD_MASK, ActionSpace.HEADS, cols);
 				}
 			}
-			// 1c. Tactical pointer MLP widening from Stage 6 (16 -> 32) or Stage 7a (24 -> 32): preserve existing rows, zero new rows!
+			// 1c. Slot encoder widening from legacy 16 -> 24 compositional item/potion/food features (zero-init new rows -> exact Net2Net identity!)
+			else if (p.name.equals("slot.in.w") && sw.length == ObsSpec.LEGACY_SLOT_FEATS * SlotEncoder.SLOT_DIM) {
+				zeroParam(p);
+				copyRows(sw, sm, sv, p, 0, 0, ObsSpec.LEGACY_SLOT_FEATS, SlotEncoder.SLOT_DIM);
+			}
+			// 1d. Tactical pointer MLP widening from Stage 6/7 (16/24/32 -> 40): preserve existing rows, zero new rows!
 			else if (p.name.equals("slot.ptrTac1.w") && sw.length % SlotEncoder.SLOT_DIM == 0 && sw.length < p.w.length) {
 				int oldRows = sw.length / SlotEncoder.SLOT_DIM;
 				zeroParam(p);

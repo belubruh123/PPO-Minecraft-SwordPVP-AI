@@ -28,7 +28,7 @@ public final class SparBot {
 	private Random rng = new Random(1L);
 	private int strafeDir = 1, strafeTimer;
 	private int sinceHitDealt = 100, sinceHitTaken = 100, ownCombo, critChain;
-	private int shieldHoldTicks, forcedShieldTicks, gapRetreatTicks, epTicks, potSplashTicks, potSplashSlot = -1;
+	private int shieldHoldTicks, forcedShieldTicks, gapRetreatTicks, epTicks, potSplashTicks, potSplashSlot = -1, potDrinkTicks, potDrinkSlot = -1;
 	private int pearlTicks, pearlMode, webTicks; // pearlMode: 1 = escape away, 2 = chase healing opponent
 	private boolean shieldTank;
 	private final float[] rays = new float[3];
@@ -44,9 +44,9 @@ public final class SparBot {
 		this.sinceHitDealt = 100; this.sinceHitTaken = 100;
 		this.ownCombo = 0; this.critChain = 0;
 		this.shieldHoldTicks = 0; this.forcedShieldTicks = 0; this.gapRetreatTicks = 0;
-		this.epTicks = 0; this.potSplashTicks = 0; this.potSplashSlot = -1;
+		this.epTicks = 0; this.potSplashTicks = 0; this.potSplashSlot = -1; this.potDrinkTicks = 0; this.potDrinkSlot = -1;
 		this.pearlTicks = 0; this.pearlMode = 0; this.webTicks = 0;
-		this.shieldTank = rng.nextFloat() < 0.40f;
+		this.shieldTank = rng.nextFloat() < 0.45f;
 		this.idmRec.reset();
 	}
 
@@ -76,6 +76,8 @@ public final class SparBot {
 		int foodSlot = InventoryObs.findFoodSlot(bot);
 		int healPotSlot = InventoryObs.findHealPotSlot(bot);
 		int speedPotSlot = InventoryObs.findSpeedPotSlot(bot);
+		int strPotSlot = InventoryObs.findStrengthPotSlot(bot);
+		int fireResSlot = InventoryObs.findFireResPotSlot(bot);
 		int pearlSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_PEARL);
 		int webSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_WEB);
 		int totemSlot = InventoryObs.findHotbarSlot(bot, ObsSpec.SF_TOTEM);
@@ -84,7 +86,7 @@ public final class SparBot {
 		boolean hasOffhandTotem = InventoryObs.isTotem(bot.getOffhandItem());
 		boolean shieldReady = hasOffhandShield && InventoryObs.hasShieldReady(bot);
 		boolean pearlReady = pearlSlot >= 0 && !bot.getCooldowns().isOnCooldown(bot.getInventory().getItem(pearlSlot));
-		boolean smpKit = axeSlot >= 0 || gapSlot >= 0 || healPotSlot >= 0 || speedPotSlot >= 0
+		boolean smpKit = axeSlot >= 0 || gapSlot >= 0 || healPotSlot >= 0 || speedPotSlot >= 0 || strPotSlot >= 0 || fireResSlot >= 0
 				|| pearlSlot >= 0 || webSlot >= 0 || totemSlot >= 0 || hasOffhandShield || hasOffhandTotem || shieldHotbar >= 0;
 		int selSlot = bot.getInventory().getSelectedSlot();
 		float effHp = bot.getHealth() + bot.getAbsorptionAmount();
@@ -178,13 +180,37 @@ public final class SparBot {
 			return;
 		}
 
-		// SMP Splash Potions: splash Swiftness at fight start and splash Instant Health II at feet when low HP!
-		if (smpKit && potSplashTicks == 0 && gapRetreatTicks == 0 && !bot.isUsingItem() && action[ActionSpace.OFFHAND_SWAP] == 0) {
-			if (epTicks <= 6 && speedPotSlot >= 0 && !bot.hasEffect(MobEffects.SPEED) && rng.nextFloat() < 0.70f) {
-				potSplashTicks = 10; potSplashSlot = speedPotSlot;
-			} else if (effHp <= 11f && healPotSlot >= 0 && sinceHitTaken <= 10 && (gapSlot < 0 || rng.nextFloat() < 0.65f)) {
+		// SMP & Pot-PvP Potions: splash OR drink Speed II, Strength II, Fire Resistance, and splash Instant Health II when low HP!
+		if (smpKit && potSplashTicks == 0 && potDrinkTicks == 0 && gapRetreatTicks == 0 && !bot.isUsingItem() && action[ActionSpace.OFFHAND_SWAP] == 0) {
+			int wantBuff = -1;
+			if (bot.isOnFire() && fireResSlot >= 0 && !bot.hasEffect(MobEffects.FIRE_RESISTANCE)) wantBuff = fireResSlot;
+			else if (epTicks <= 80 && strPotSlot >= 0 && !bot.hasEffect(MobEffects.STRENGTH) && (dist > 4.2f || epTicks <= 8)) wantBuff = strPotSlot;
+			else if (epTicks <= 80 && speedPotSlot >= 0 && !bot.hasEffect(MobEffects.SPEED) && (dist > 4.2f || epTicks <= 8)) wantBuff = speedPotSlot;
+			else if (fireResSlot >= 0 && !bot.hasEffect(MobEffects.FIRE_RESISTANCE) && epTicks <= 6 && rng.nextFloat() < 0.35f) wantBuff = fireResSlot;
+
+			if (wantBuff >= 0) {
+				if (InventoryObs.isSplashPotion(bot.getInventory().getItem(wantBuff))) {
+					potSplashTicks = 10; potSplashSlot = wantBuff;
+				} else {
+					potDrinkTicks = 38; potDrinkSlot = wantBuff;
+				}
+			} else if (effHp <= 11.5f && healPotSlot >= 0 && sinceHitTaken <= 12) {
 				potSplashTicks = 10; potSplashSlot = healPotSlot;
 			}
+		}
+		if (potDrinkTicks > 0) {
+			potDrinkTicks--;
+			if (potDrinkSlot >= 0 && InventoryObs.isPotion(bot.getInventory().getItem(potDrinkSlot)) && !InventoryObs.isSplashPotion(bot.getInventory().getItem(potDrinkSlot))) {
+				action[ActionSpace.YAW] = InverseDynamics.nearestBin(yawErr, ActionSpace.YAW_BINS);
+				action[ActionSpace.PITCH] = InverseDynamics.nearestBin(pitchErr, ActionSpace.PITCH_BINS);
+				action[ActionSpace.FORWARD] = 2;
+				action[ActionSpace.HOTBAR_SLOT] = potDrinkSlot + 1;
+				if (selSlot == potDrinkSlot) action[ActionSpace.USE_ITEM] = 1;
+				motor.step(ActionSpace.yawDegrees(action), ActionSpace.pitchDegrees(action));
+				body.act(bot, opp, action, motor.yawRate(), motor.pitchRate());
+				return;
+			}
+			potDrinkTicks = 0; potDrinkSlot = -1;
 		}
 		if (potSplashTicks > 0) {
 			potSplashTicks--;

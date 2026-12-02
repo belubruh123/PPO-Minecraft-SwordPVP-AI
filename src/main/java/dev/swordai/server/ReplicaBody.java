@@ -196,6 +196,7 @@ public final class ReplicaBody {
 		state.hunger = body.getFoodData().getFoodLevel() / 20f;
 		state.saturation = Math.min(1f, body.getFoodData().getSaturationLevel() / 20f);
 		state.absorption = Math.min(1f, body.getAbsorptionAmount() / 16f);
+		InventoryObs.fillHudEffects(body, terrain, state);
 		remember(body, eyePos, yaw, pitch);
 	}
 
@@ -272,6 +273,8 @@ public final class ReplicaBody {
 						|| (InventoryObs.isShield(mh) && !body.getCooldowns().isOnCooldown(mh))) {
 					body.startUsingItem(InteractionHand.MAIN_HAND);
 				} else if (InventoryObs.isShield(oh) && !body.getCooldowns().isOnCooldown(oh)) {
+					body.startUsingItem(InteractionHand.OFF_HAND);
+				} else if (InventoryObs.isFood(oh) && body.getFoodData().needsFood()) {
 					body.startUsingItem(InteractionHand.OFF_HAND);
 				}
 			}

@@ -65,8 +65,9 @@ final class Arena {
 	}
 
 	/**
-	 * Toggles realistic SMP/UHC 1-block ascend (+1) and descend (-1) wide flat platforms using the
-	 * exact same neutral grey {@code SMOOTH_STONE}. No-op if already in the requested state.
+	 * Toggles realistic SMP/UHC full-arena stepped terrain (~45% coverage: broad +1 East/West plateaus,
+	 * +2 upper deck, and -1 North trench) using neutral grey {@code SMOOTH_STONE}, so chasing/retreating
+	 * consistently crosses real 1-block lift-up ledges!
 	 */
 	void setTerraced(boolean want) {
 		if (want == terraced) return;
@@ -74,28 +75,27 @@ final class Arena {
 		BlockState stone = Blocks.SMOOTH_STONE.defaultBlockState();
 		BlockState air = Blocks.AIR.defaultBlockState();
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-		// Two clean wide +1 flat terraces (NE & SW) + one wide -1 sunken flat terrace (NW) inside the arena
-		int half = Math.max(3, Math.min(5, radius / 3));
-		for (int dx = 2; dx <= 2 + half; dx++) {
-			for (int dz = -half / 2 - 1; dz <= half / 2 + 1; dz++) {
-				if (Math.abs(dx) < radius - 1 && Math.abs(dz) < radius - 1) {
-					set(pos.set(blockX + dx, floorY, blockZ + dz), want ? stone : air);
+		int r = radius - 2;
+		// 1. Broad East +1 plateau (x in [2..r], z in [-r/2..r/2]) with a +2 upper step (x in [r/2..r], z in [-r/4..r/4])
+		for (int dx = 2; dx <= r; dx++) {
+			for (int dz = -r / 2; dz <= r / 2; dz++) {
+				set(pos.set(blockX + dx, floorY, blockZ + dz), want ? stone : air);
+				if (dx >= r / 2 && Math.abs(dz) <= r / 4) {
+					set(pos.set(blockX + dx, floorY + 1, blockZ + dz), want ? stone : air);
 				}
 			}
 		}
-		for (int dx = -2 - half; dx <= -2; dx++) {
-			for (int dz = 2; dz <= 2 + half; dz++) {
-				if (Math.abs(dx) < radius - 1 && Math.abs(dz) < radius - 1) {
-					set(pos.set(blockX + dx, floorY, blockZ + dz), want ? stone : air);
-				}
+		// 2. Broad West +1 plateau (x in [-r..-2], z in [0..r])
+		for (int dx = -r; dx <= -2; dx++) {
+			for (int dz = 0; dz <= r; dz++) {
+				set(pos.set(blockX + dx, floorY, blockZ + dz), want ? stone : air);
 			}
 		}
-		for (int dx = -2 - half; dx <= -2; dx++) {
-			for (int dz = -2 - half; dz <= -2; dz++) {
-				if (Math.abs(dx) < radius - 1 && Math.abs(dz) < radius - 1) {
-					set(pos.set(blockX + dx, floorY - 2, blockZ + dz), stone);
-					set(pos.set(blockX + dx, floorY - 1, blockZ + dz), want ? air : stone);
-				}
+		// 3. Broad North-West -1 sunken flat terrace (x in [-r..-3], z in [-r..-3])
+		for (int dx = -r; dx <= -3; dx++) {
+			for (int dz = -r; dz <= -3; dz++) {
+				set(pos.set(blockX + dx, floorY - 2, blockZ + dz), stone);
+				set(pos.set(blockX + dx, floorY - 1, blockZ + dz), want ? air : stone);
 			}
 		}
 	}

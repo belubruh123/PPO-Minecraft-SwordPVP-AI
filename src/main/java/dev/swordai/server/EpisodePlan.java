@@ -4,13 +4,13 @@ import dev.swordai.core.league.League;
 
 /** Everything the server needs to start one arena fight or restored key scene. */
 public final class EpisodePlan {
-	public enum KitMode { SWORD_ONLY, SMP_PHASE1, SMP_FULL }
+	public enum KitMode { SWORD_ONLY, POT_PVP, SMP_PHASE1, SMP_FULL }
 
 	/** When non-null, this pilot drives the fake opponent on ReplicaBody (self, snapshot, exploiter, human clone). */
 	public SparPilot pilot;
 	/** Used when {@link #pilot} is null: full-fight sparring archetype. */
 	public League.SparStyle sparStyle = League.SparStyle.MIXER;
-	/** Multi-kit randomization: SWORD_ONLY, SMP_PHASE1 (Sword/Axe/Shield/Gaps/Pots), SMP_FULL (+Pearls/Webs/Totem/Food). */
+	/** Multi-kit randomization: SWORD_ONLY, POT_PVP (offhand Steak, Splash Heal + Speed/Strength), SMP_PHASE1, SMP_FULL (True Prot-IV SMP: Speed/Strength/FireRes/Gaps/Pearls/Webs/Totem, no Instant Health). */
 	public KitMode kitMode = KitMode.SWORD_ONLY;
 	/** When true on SMP_FULL rounds, enable vanilla natural health regeneration + combat hunger drain (mixed SMP + UHC curriculum). */
 	public boolean naturalRegen = false;

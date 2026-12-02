@@ -91,6 +91,7 @@ final class Observer {
 		InventoryObs.fillSlots(me, obs.slots);
 		double localGroundY = InventoryObs.fillTerrain(me, obs.terrain);
 		fillBody(body, me, opponent, localGroundY);
+		InventoryObs.fillHudEffects(me, obs.terrain, body);
 		body.ticksSinceHitDealt = clock.ticksSinceHitDealt;
 		body.ticksSinceHitTaken = clock.ticksSinceHitTaken;
 		body.hitsTakenInRow = clock.takenStreak.shown();

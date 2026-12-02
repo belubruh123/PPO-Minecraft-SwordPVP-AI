@@ -132,7 +132,12 @@ public final class LeaguePpo {
 			float a = adv[t], s1 = ratio * a, s2 = Math.max(1f - CLIP, Math.min(1f + CLIP, ratio)) * a;
 			boolean clipped = (a >= 0f && ratio > 1f + CLIP) || (a < 0f && ratio < 1f - CLIP);
 			boolean readyHit = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_ATTACK_CHARGE] >= 0.85f && r.priv[t][ObsSpec.PV_IN_REACH] >= 0.5f;
+			boolean pureSwordKit = r.priv[t][ObsSpec.PV_KIT_HAS_SHIELD] < 0.5f && r.priv[t][ObsSpec.PV_KIT_HAS_AXE] < 0.5f;
 			w.stepEnt[ActionSpace.ATTACK] = readyHit ? READY_ATTACK_ENTROPY : ENTROPY_COEF[ActionSpace.ATTACK];
+			// Pure multi-kit exploration entropy (zero scripted macros, zero reward terms): lets PPO discover hotbar/potion/offhand skills organically!
+			w.stepEnt[ActionSpace.HOTBAR_SLOT] = pureSwordKit ? ENTROPY_COEF[ActionSpace.HOTBAR_SLOT] : 0.015f;
+			w.stepEnt[ActionSpace.USE_ITEM] = pureSwordKit ? ENTROPY_COEF[ActionSpace.USE_ITEM] : 0.008f;
+			w.stepEnt[ActionSpace.OFFHAND_SWAP] = pureSwordKit ? ENTROPY_COEF[ActionSpace.OFFHAND_SWAP] : 0.004f;
 			float polGrad = clipped ? 0f : -ratio * a;
 			float upgo = r.upgoAdv[t];
 			if (upgo > 0f) {
@@ -141,12 +146,24 @@ public final class LeaguePpo {
 			Policy.gradient(hm, r.action[t], pCur, w.headEnt, polGrad, w.stepEnt, w.chunkLogitsGrad[k]);
 
 			if (cachedPrior != null) {
+				// Context-gated AlphaStar prior KL: keeps flat Pure Sword & healthy Sword melee anchored to 52-0 sword-master,
+				// while releasing JUMP on 1-block ledges and releasing all heads on non-Sword items / low HP / opp Shield / Fire / Web!
 				int pm = hm & priorMaskLimit;
-				// Anchor Pure Sword rounds 5x stronger to frozen 52-0 sword-master priorNet so SMP training never erodes Pure Sword mastery.
-				float stepPriorW = (r.priv[t][ObsSpec.PV_KIT_HAS_SHIELD] < 0.5f && priorWeight < 0.10f)
-						? priorWeight * 5.0f : priorWeight;
-				w.sumPrior += Policy.kl(pm, cachedPrior[t], pCur);
-				Policy.addKlGradient(pm, cachedPrior[t], pCur, stepPriorW, w.chunkLogitsGrad[k]);
+				boolean stepAhead = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD] >= 0.5f;
+				if (stepAhead) pm &= ~(1 << ActionSpace.JUMP);
+				if (!pureSwordKit) {
+					boolean nonSword = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] < 0.5f;
+					boolean oppUsing = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING] >= 0.5f;
+					boolean lowHp = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] < 0.65f;
+					boolean hazard = r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_ON_FIRE] >= 0.5f
+							|| r.vec[t][ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_IN_WEB] >= 0.5f;
+					if (nonSword || oppUsing || lowHp || hazard) pm = 0;
+				}
+				if (pm != 0) {
+					float stepPriorW = (pureSwordKit && priorWeight < 0.10f) ? priorWeight * 5.0f : priorWeight;
+					w.sumPrior += Policy.kl(pm, cachedPrior[t], pCur);
+					Policy.addKlGradient(pm, cachedPrior[t], pCur, stepPriorW, w.chunkLogitsGrad[k]);
+				}
 			}
 			if (k > 0 && !r.done[t - 1]) {
 				int bothMask = hm & r.headMask[t - 1];

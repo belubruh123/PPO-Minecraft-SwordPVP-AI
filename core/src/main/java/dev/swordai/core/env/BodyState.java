@@ -24,6 +24,8 @@ public final class BodyState {
 	public float ownWorldDx, ownWorldDz;
 	public float rayCenter = 1f, rayLeft = 1f, rayRight = 1f;
 	public float hunger = 1f, saturation = 0.25f, absorption;
+	public float ownSpeed, ownStrength, ownFireRes, ownRegen;
+	public boolean ownOnFire, ownInWeb, stepAhead;
 	public boolean oppHeldSword = true, oppHeldAxe, oppUsingItem;
 	public float oppUseTicks, oppShieldDisabled;
 	public boolean invOpen;
@@ -120,6 +122,8 @@ public final class BodyState {
 		ownWorldDx = 0f; ownWorldDz = 0f;
 		rayCenter = rayLeft = rayRight = 1f;
 		hunger = 1f; saturation = 0.25f; absorption = 0f;
+		ownSpeed = ownStrength = ownFireRes = ownRegen = 0f;
+		ownOnFire = ownInWeb = stepAhead = false;
 		ownHeldSword = true; ownHeldAxe = false;
 		oppHeldSword = true; oppHeldAxe = false; oppUsingItem = false;
 		oppUseTicks = 0f; oppShieldDisabled = 0f;
@@ -195,6 +199,13 @@ public final class BodyState {
 		ObsBuilder.writeScalar(v, ObsSpec.SC_HUNGER, hunger);
 		ObsBuilder.writeScalar(v, ObsSpec.SC_SATURATION, saturation);
 		ObsBuilder.writeScalar(v, ObsSpec.SC_ABSORPTION, absorption);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_OWN_SPEED, ownSpeed);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_OWN_STRENGTH, ownStrength);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_OWN_FIRE_RES, ownFireRes);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_OWN_REGEN, ownRegen);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_OWN_ON_FIRE, ownOnFire ? 1f : 0f);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_OWN_IN_WEB, ownInWeb ? 1f : 0f);
+		ObsBuilder.writeScalar(v, ObsSpec.SC_STEP_AHEAD, stepAhead ? 1f : 0f);
 
 		if (enemyVisible) {
 			ObsBuilder.writeScalar(v, ObsSpec.SC_REL_VEL_FORWARD, (oppVelForward - velForward) * VELOCITY_SCALE);
