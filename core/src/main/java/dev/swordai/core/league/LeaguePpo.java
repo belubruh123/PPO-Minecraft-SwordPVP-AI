@@ -139,7 +139,7 @@ public final class LeaguePpo {
 			w.stepEnt[ActionSpace.PITCH] = nonSword ? 0.015f : ENTROPY_COEF[ActionSpace.PITCH];
 			w.stepEnt[ActionSpace.FORWARD] = nonSword ? 0.015f : ENTROPY_COEF[ActionSpace.FORWARD];
 			w.stepEnt[ActionSpace.ATTACK] = nonSword ? 0.015f : (readyHit ? READY_ATTACK_ENTROPY : ENTROPY_COEF[ActionSpace.ATTACK]);
-			w.stepEnt[ActionSpace.HOTBAR_SLOT] = pureSwordKit ? ENTROPY_COEF[ActionSpace.HOTBAR_SLOT] : 0.020f;
+			w.stepEnt[ActionSpace.HOTBAR_SLOT] = pureSwordKit ? ENTROPY_COEF[ActionSpace.HOTBAR_SLOT] : 0.025f;
 			w.stepEnt[ActionSpace.USE_ITEM] = pureSwordKit ? ENTROPY_COEF[ActionSpace.USE_ITEM] : 0.010f;
 			w.stepEnt[ActionSpace.OFFHAND_SWAP] = pureSwordKit ? ENTROPY_COEF[ActionSpace.OFFHAND_SWAP] : 0.004f;
 			float polGrad = clipped ? 0f : -ratio * a;
@@ -217,6 +217,10 @@ public final class LeaguePpo {
 	}
 
 	public Stats update(SwordNet actor, SwordCritic critic, LeagueRollout r, SwordNet priorNet, float priorWeight, float kickWeight) {
+		return update(actor, critic, r, priorNet, priorWeight, kickWeight, false);
+	}
+
+	public Stats update(SwordNet actor, SwordCritic critic, LeagueRollout r, SwordNet priorNet, float priorWeight, float kickWeight, boolean freezePointer) {
 		Stats st = new Stats();
 		int n = r.size();
 		if (n < CHUNK) return st;
@@ -318,6 +322,16 @@ public final class LeaguePpo {
 				}
 				if (batchSteps > 0) {
 					float inv = 1f / batchSteps;
+					if (freezePointer) {
+						for (Param p : actor.params.params()) {
+							if (SwordNet.isPointerOutputParam(p.name)) {
+								Arrays.fill(mainWorker.actorWs.grads[p.id], 0f);
+								Arrays.fill(p.m, 0f);
+								Arrays.fill(p.v, 0f);
+								p.bornAt = actor.params.adamSteps;
+							}
+						}
+					}
 					Adam.step(actor.params, mainWorker.actorWs.grads, lr, inv, MAX_GRAD_NORM);
 					Adam.step(critic.params, mainWorker.criticWs.grads, lr * 2f, inv, MAX_GRAD_NORM);
 					if (batchKl / batchSteps > klStop) { stopped = true; break; }

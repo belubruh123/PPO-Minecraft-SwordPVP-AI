@@ -55,6 +55,8 @@ public final class SwordNet {
 	public final Param axeBreakBias;
 	/** Learnable sigmoid gate damping 52-0's head-lock melee logits on [YAW..SPRINT] ONLY when holding a consumable (Pot/Gap/Pearl/Web) so tacHeads can explore aim-down/turn-away/retreat cleanly. */
 	public final Param smpAimGate;
+	/** Learnable consumable USE_ITEM residual (cancels 52-0's -2.6 Sword USE=0 dead zone ONLY when holding Gap/Pot/Pearl/Web; exact 0.000 on Sword & offhand Steak). */
+	public final Param itemUseBias;
 	public boolean gruEnabled = true;
 
 	public SwordNet(long seed) {
@@ -101,6 +103,8 @@ public final class SwordNet {
 		axeBreakBias.w[0] = 7.0f;
 		smpAimGate = params.add("tac.aim.gate", 1);
 		smpAimGate.w[0] = -1.5f;
+		itemUseBias = params.add("use.item.b", 1);
+		itemUseBias.w[0] = 2.6f;
 		initNeutralSmpBiases();
 	}
 
@@ -298,6 +302,7 @@ public final class SwordNet {
 		if (sc.heldAxeOppShield) sc.base[ATTACK_AT + 1] += axeBreakBias.w[0];
 		sc.heldConsumable = sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f || sc.tacIn[26] >= 0.5f || sc.tacIn[27] >= 0.5f;
 		if (sc.heldConsumable) {
+			sc.base[USE_AT + 1] += itemUseBias.w[0];
 			float g = 1f / (1f + (float) Math.exp(-smpAimGate.w[0]));
 			sc.aimGateVal = g;
 			for (int i = 0; i < JUMP_AT; i++) {
@@ -435,6 +440,7 @@ public final class SwordNet {
 		arUse.backward(sc.arUseIn, 0, ws.dLogits, USE_AT, null, 0, ws.grads);
 		arAttack.backward(sc.arAttackIn, 0, ws.dLogits, ATTACK_AT, null, 0, ws.grads);
 		if (sc.ownUsing) ws.grads[useHoldBias.id][0] += ws.dLogits[USE_AT + 1];
+		if (sc.heldConsumable) ws.grads[itemUseBias.id][0] += ws.dLogits[USE_AT + 1];
 		if (sc.stepAhead) ws.grads[terrStepBias.id][0] += ws.dLogits[JUMP_AT + 1];
 		if (sc.heldAxeOppShield) ws.grads[axeBreakBias.id][0] += ws.dLogits[ATTACK_AT + 1];
 
@@ -552,6 +558,11 @@ public final class SwordNet {
 		for (Param p : params.params()) {
 			if (p.name.startsWith("gru.")) p.bornAt = adamStep;
 		}
+	}
+
+	/** Pointer output weights frozen during Stage 8 Phase A sub-skill discovery (keeps slot.ptrTac1 unfrozen so tacHeads learns rich tactical features!). */
+	public static boolean isPointerOutputParam(String name) {
+		return name.startsWith("slot.ptrQ.") || name.startsWith("slot.ptrTac2.") || name.equals("slot.hold.b");
 	}
 
 	/** True for pure SMP tactical/item/terrain modules (used for Net2Net Adam warmup birth). */

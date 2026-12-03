@@ -25,8 +25,8 @@ public final class SlotEncoder {
 	/** Soft-capping bounds (Gemma/AlphaZero logit tanh cap): main trunk is bounded to +/-1.5 so it can NEVER drown out the +/-6.0 tactical MLP! */
 	public static final float C_MAIN = 1.5f;
 	public static final float C_TAC = 6.0f;
-	/** Default calm hold-current-slot hysteresis bias (gentle +0.8 so play-temp T=0.65 can actively initiate mid-fight item switches!). */
-	public static final float INIT_HOLD_BIAS = 0.8f;
+	/** Default calm hold-current-slot hysteresis bias (+2.0 balances clean melee dwell with instant C_TAC=±6.0 switching at play-temp T=0.65!). */
+	public static final float INIT_HOLD_BIAS = 2.0f;
 	/** Default mid-use hysteresis bias (+5.5 on top of +0.8 holdBias = +6.3 total so 32-tick Golden Apples & Drinkable Potions finish cleanly!). */
 	public static final float INIT_USE_HOLD_BIAS = 5.5f;
 	/** AlphaStar invalid-action mask logit for empty or untrained hotbar slots (finite even after /PLAY_TEMP). */

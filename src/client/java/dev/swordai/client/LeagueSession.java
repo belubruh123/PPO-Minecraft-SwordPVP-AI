@@ -71,10 +71,10 @@ final class LeagueSession implements AgentSession {
 	private final int[] chkSmpTicks = new int[2], chkSlotSw = new int[2], chkSwapPanic = new int[2], chkShieldTicks = new int[2];
 	private final int[] chkUseFlips = new int[2], chkUseRuns = new int[2], chkUseRunTicks = new int[2], chkShieldBlocks = new int[2], chkAxeBreaks = new int[2], chkGapsEaten = new int[2], chkPotsUsed = new int[2];
 	private final int[] chkPearls = new int[2], chkBadPearls = new int[2], chkWebs = new int[2], chkTotemPops = new int[2], chkBadTurns = new int[2], chkOffSteak = new int[2], chkLedgeTicks = new int[2], chkLedgeJumps = new int[2];
-	private int lastSwapTick = -100, useRunLen, prevPotions, prevPearls, prevWebs, prevTotems;
+	private int lastSwapTick = -100, useRunLen, prevPotions, prevPearls, prevWebs, prevTotems, lockHotbarTicksLeft, prevHeadMask = ActionSpace.PHASE1_HEADS;
 	private float searchStartMyHp, searchStartBotHp, prevPhi, epDealt, epTaken, turnYaw, turnPitch, prevAbsorption, prevBotShieldCd;
 	private float emaAim = 0.88f, emaLow = 0.05f, emaWhf = 0.05f, emaSwWr = 0.50f, emaSmpWr = 0.50f;
-	private boolean checkSideB, stopped, arenaRequested, resetPending, waitingPutBack, hasPrev, actedThisTick, clicked, usingItem, prevUseItem, clickResolved, humansBuiltWithIdm;
+	private boolean checkSideB, stopped, arenaRequested, resetPending, waitingPutBack, hasPrev, actedThisTick, clicked, usingItem, prevUseItem, clickResolved, humansBuiltWithIdm, phaseBAnnounced;
 	private boolean oppWasBlockingOnSwing;
 	private String checkOppName = "";
 	private long totalTicks;
@@ -354,19 +354,22 @@ final class LeagueSession implements AgentSession {
 			statShieldBlocks += facts.shieldBlocks; if (mode == Mode.CHECK) chkShieldBlocks[si] += facts.shieldBlocks;
 		}
 		float absNow = me.getAbsorptionAmount();
-		if (purePolicy && absNow > prevAbsorption + 1.0f) {
+		boolean gapDoneNow = purePolicy && absNow > prevAbsorption + 1.0f;
+		if (gapDoneNow) {
 			statGapsEaten++; if (mode == Mode.CHECK) chkGapsEaten[si]++;
 		}
 		prevAbsorption = absNow;
 		int potsNow = InventoryObs.countPotions(me);
-		if (purePolicy && epTicks > 0 && prevPotions > potsNow) {
+		boolean potUsedNow = purePolicy && epTicks > 0 && prevPotions > potsNow;
+		if (potUsedNow) {
 			int used = prevPotions - potsNow;
 			statPotsUsed += used; if (mode == Mode.CHECK) chkPotsUsed[si] += used;
 		}
 		prevPotions = potsNow;
 		observer.fillGeometry(facts, me, bot);
 		int pearlsNow = InventoryObs.countPearls(me);
-		if (purePolicy && epTicks > 0 && prevPearls > pearlsNow) {
+		boolean pearlThrownNow = purePolicy && epTicks > 0 && prevPearls > pearlsNow;
+		if (pearlThrownNow) {
 			int thrown = prevPearls - pearlsNow;
 			statPearls += thrown; if (mode == Mode.CHECK) chkPearls[si] += thrown;
 			// Anti-WTF Pearl Guard: flag throwing a Pearl straight at enemy (< 60 deg) or into a nearby wall (< 6 blocks)!
@@ -376,7 +379,8 @@ final class LeagueSession implements AgentSession {
 		}
 		prevPearls = pearlsNow;
 		int websNow = InventoryObs.countWebs(me);
-		if (purePolicy && epTicks > 0 && prevWebs > websNow) {
+		boolean webPlacedNow = purePolicy && epTicks > 0 && prevWebs > websNow;
+		if (webPlacedNow) {
 			int placed = prevWebs - websNow;
 			statWebs += placed; if (mode == Mode.CHECK) chkWebs[si] += placed;
 		}
@@ -388,11 +392,17 @@ final class LeagueSession implements AgentSession {
 		}
 		prevTotems = totemsNow;
 		float botCdNow = truth.botShieldCd();
-		if (botCdNow > prevBotShieldCd + 0.5f) {
+		boolean axeBrokeNow = botCdNow > prevBotShieldCd + 0.5f;
+		if (axeBrokeNow) {
 			observer.body().noteOpponentShieldBroken();
 			if (purePolicy) { statAxeBreaks++; if (mode == Mode.CHECK) chkAxeBreaks[si]++; }
 		}
 		prevBotShieldCd = botCdNow;
+		// Early-release Lock-In-Hand the instant the sub-skill executes so agent draws Sword and wins the round!
+		if (lockHotbarTicksLeft > 0 && (gapDoneNow || potUsedNow || pearlThrownNow || webPlacedNow || axeBrokeNow
+				|| (epTicks > 2 && InventoryObs.isSword(me.getMainHandItem())))) {
+			lockHotbarTicksLeft = 0;
+		}
 		if (purePolicy && isSmpKit()) {
 			statSmpTicks++; if (mode == Mode.CHECK) chkSmpTicks[si]++;
 			if (me.isBlocking() || (me.isUsingItem() && InventoryObs.isShield(me.getUseItem()))) {
@@ -404,11 +414,14 @@ final class LeagueSession implements AgentSession {
 				statBadTurns++; if (mode == Mode.CHECK) chkBadTurns[si]++;
 			}
 		}
-		observer.fillObs(obs, me, bot, truth, facts, hasPrev ? lastAction : null, ActionSpace.PHASE1_HEADS, clock, motor);
+		int stepMask = (mode == Mode.TRAIN && lockHotbarTicksLeft > 0)
+				? (ActionSpace.PHASE1_HEADS & ~(1 << ActionSpace.HOTBAR_SLOT) & ~(1 << ActionSpace.OFFHAND_SWAP))
+				: ActionSpace.PHASE1_HEADS;
+		observer.fillObs(obs, me, bot, truth, facts, hasPrev ? lastAction : null, stepMask, clock, motor);
 
 		if (mode == Mode.CHECK) tickCheck(me, bot, truth, dNow, tNow, koD, koT);
 		else if (activeSearch != null) tickSearch(me, truth, koD, koT);
-		else tickTrain(me, truth, dNow, tNow, dCrit, koD, koT);
+		else tickTrain(me, truth, stepMask, dNow, tNow, dCrit, koD, koT);
 		totalTicks++;
 	}
 
@@ -424,13 +437,17 @@ final class LeagueSession implements AgentSession {
 		};
 	}
 
-	private void tickTrain(LocalPlayer me, Truth truth, boolean dNow, boolean tNow, boolean dCrit, boolean koD, boolean koT) {
+	private boolean isStage8PhaseA() {
+		return mode == Mode.TRAIN && stage >= 8 && learner != null && learner.critic.params.adamSteps < 7680L;
+	}
+
+	private void tickTrain(LocalPlayer me, Truth truth, int stepMask, boolean dNow, boolean tNow, boolean dCrit, boolean koD, boolean koT) {
 		boolean done = koD || koT || epTicks >= maxEpTicks();
 		float meEffHp = me.getHealth() + me.getAbsorptionAmount();
 		float phi = FixedReward.potential(meEffHp / 20f, truth.botHealth() / 20f, ownCombo, oppCombo,
 				me.getAttackStrengthScale(0f), truth.botCharge(), facts.reachDist, done);
 		if (hasPrev) {
-			learner.record(prevObs, ActionSpace.PHASE1_HEADS, prevDec, FixedReward.step(facts.damageDealt, facts.damageTaken, koD, koT, prevPhi, phi), done, null, 0f);
+			learner.record(prevObs, prevHeadMask, prevDec, FixedReward.step(facts.damageDealt, facts.damageTaken, koD, koT, prevPhi, phi), done, null, 0f);
 			if (learner.rollout.isFull()) runUpdate(done ? 0f : learner.bootstrapValue(obs));
 		}
 		prevPhi = phi;
@@ -488,11 +505,13 @@ final class LeagueSession implements AgentSession {
 			}
 			requestNextEpisode(truth); return;
 		}
-		learner.decide(obs, ActionSpace.PHASE1_HEADS, false, 1f, dec);
-		prevObs.copyFrom(obs); System.arraycopy(dec.action, 0, prevDec.action, 0, ActionSpace.HEADS);
+		learner.decide(obs, stepMask, false, 1f, dec);
+		prevObs.copyFrom(obs); prevHeadMask = stepMask; System.arraycopy(dec.action, 0, prevDec.action, 0, ActionSpace.HEADS);
 		prevDec.logp = dec.logp; prevDec.value = dec.value;
 		System.arraycopy(dec.action, 0, lastAction, 0, ActionSpace.HEADS); hasPrev = true;
-		applyAction(me, truth, dec.action); epTicks++;
+		applyAction(me, truth, dec.action);
+		if (lockHotbarTicksLeft > 0) lockHotbarTicksLeft--;
+		epTicks++;
 	}
 
 	private void tickSearch(LocalPlayer me, Truth truth, boolean koD, boolean koT) {
@@ -629,7 +648,12 @@ final class LeagueSession implements AgentSession {
 		float baseKl = stage >= 4 ? STAGE4_PRIOR_KL : PRIOR_KL;
 		// OpenAI Five surgery warmup: when critic is newly initialized/reset (adamSteps < 384 = ~6 updates), keep prior KL high so noisy initial values never perturb the actor.
 		float pKl = (learner.updates < 10 || learner.critic.params.adamSteps < 384) ? 0.50f : baseKl;
-		LeaguePpo.Stats s = learner.update(bootstrap, priorNet, pKl, 0f);
+		boolean freezePtr = isStage8PhaseA();
+		LeaguePpo.Stats s = learner.update(bootstrap, priorNet, pKl, 0f, freezePtr);
+		if (stage >= 8 && !freezePtr && !phaseBAnnounced) {
+			phaseBAnnounced = true;
+			SwordAi.LOGGER.info("Stage 8 Phase B unlocked: pointer head unfrozen after 120 sub-skill updates (criticAdamSteps={})", learner.critic.params.adamSteps);
+		}
 
 		boolean nonFinite = !Float.isFinite(s.policyLoss) || !Float.isFinite(s.valueLoss) || learner.hasNonFiniteWeights();
 		float lowLimit = stage >= 7 ? 0.55f : 0.35f;
@@ -702,9 +726,10 @@ final class LeagueSession implements AgentSession {
 		double secs = Math.max(1.0, (System.currentTimeMillis() - startedMs) / 1000.0);
 		float shPct = 100f * statShieldTicks / Math.max(1, statSmpTicks);
 		float shAvg = (float) statUseRunTicks / Math.max(1, statUseRuns);
+		String stageTag = stage >= 8 ? (stage + (freezePtr ? "A" : "B")) : String.valueOf(stage);
 		SwordAi.LOGGER.info(String.format(Locale.ROOT,
-				"league update %d (stage %d), %d steps (%.0f/s): pol %.4f val %.4f kl %.4f ent %.3f pKl %.3f ev %.2f lr %.1e aim %.0f%% low %.1f%% whf %.1f%% gru|w| %.2f moe [%d/%d/%d/%d%%] smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d prl=%d/%dbad wb=%d tm=%d bTrn=%d offStk=%d ldgJmp=%d/%d) kitWr(sw=%.0f%% smp=%.0f%%) | %s",
-				learner.updates, stage, learner.totalSteps, totalTicks / secs, s.policyLoss, s.valueLoss, s.approxKl, s.entropy, s.priorKl,
+				"league update %d (stage %s), %d steps (%.0f/s): pol %.4f val %.4f kl %.4f ent %.3f pKl %.3f ev %.2f lr %.1e aim %.0f%% low %.1f%% whf %.1f%% gru|w| %.2f moe [%d/%d/%d/%d%%] smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d prl=%d/%dbad wb=%d tm=%d bTrn=%d offStk=%d ldgJmp=%d/%d) kitWr(sw=%.0f%% smp=%.0f%%) | %s",
+				learner.updates, stageTag, learner.totalSteps, totalTicks / secs, s.policyLoss, s.valueLoss, s.approxKl, s.entropy, s.priorKl,
 				s.explainedVar, s.lr, aimRate * 100f, lowRate * 100f, whfRate * 100f, learner.actor.gruWeightNorm(),
 				Math.round(s.moeUsage[0] * 100f), Math.round(s.moeUsage[1] * 100f), Math.round(s.moeUsage[2] * 100f), Math.round(s.moeUsage[3] * 100f),
 				statSlotSw, statSwapPanic, shPct, shAvg, statUseFlips, statShieldBlocks, statAxeBreaks, statGapsEaten, statPotsUsed,
@@ -721,7 +746,7 @@ final class LeagueSession implements AgentSession {
 		observer.resetEpisode();
 		observer.body().setItemReactionTicks(mode == Mode.TRAIN ? (3 + rng.nextInt(2)) : 3);
 		clock.reset(); motor.reset(); if (learner != null) learner.resetEpisode(); memCheck.reset();
-		hasPrev = false; usingItem = false; lastSwapTick = -100; prevPotions = 0; prevPearls = 0; prevWebs = 0; prevTotems = 0;
+		hasPrev = false; usingItem = false; lastSwapTick = -100; prevPotions = 0; prevPearls = 0; prevWebs = 0; prevTotems = 0; lockHotbarTicksLeft = 0; prevHeadMask = ActionSpace.PHASE1_HEADS;
 		prevPhi = epDealt = epTaken = prevAbsorption = prevBotShieldCd = 0f; epTicks = ownCombo = oppCombo = critChain = 0;
 		EpisodePlan plan;
 		if (mode == Mode.CHECK) {
@@ -797,6 +822,19 @@ final class LeagueSession implements AgentSession {
 			plan.terraced = stage >= 8
 					? (fullSmp ? rng.nextFloat() < 0.60f : currentKit == EpisodePlan.KitMode.POT_PVP ? rng.nextFloat() < 0.30f : false)
 					: (stage >= 6 && (smpKit ? rng.nextFloat() < 0.50f : rng.nextFloat() < 0.20f));
+			// Stage 8 Two-Phase Option-Critic Lock-In-Hand curriculum (60% Phase A sub-skill discovery -> 15% Phase B maintenance; NEVER in checks!):
+			if (stage >= 8 && smpKit && (currentMatch.startMoment == null || plan.terraced)) {
+				float lockProb = isStage8PhaseA() ? 0.60f : 0.15f;
+				if (rng.nextFloat() < lockProb) {
+					if (currentKit == EpisodePlan.KitMode.POT_PVP) {
+						plan.startSubSkill = rng.nextBoolean() ? 1 : 2;
+						lockHotbarTicksLeft = plan.startSubSkill == 1 ? 30 : 44;
+					} else if (fullSmp) {
+						plan.startSubSkill = 1 + rng.nextInt(4);
+						lockHotbarTicksLeft = (plan.startSubSkill == 2 || plan.startSubSkill == 3) ? 44 : 24;
+					}
+				}
+			}
 
 			// Asymmetric high-ping sim-to-real (50% lagged AI vs 0-ping opponent, 30% symmetric lag, 20% LAN 0ms).
 			float lagRoll = rng.nextFloat();

@@ -205,11 +205,10 @@ public final class ArenaServer {
 			agent.getFoodData().setSaturation(0f);
 		}
 		float minD = plan.minDistance, maxD = plan.maxDistance;
-		// Pure environment Start-In-Hand sub-skill curriculum (30% of training episodes ONLY, never in checks; zero scripted bots!):
-		// Breaks the execution-vs-switching chicken-and-egg so tacHeads learns HOW to use each item while SlotEncoder learns WHEN to switch.
-		if (plan.seed == 0L && plan.scene == null && s.rng.nextFloat() < 0.30f) {
+		// Pure environment Lock-In-Hand Start-In-Hand sub-skill curriculum (training ONLY, never in checks; zero scripted bots!):
+		if (plan.seed == 0L && plan.scene == null && plan.startSubSkill > 0) {
 			if (s.activeKit == EpisodePlan.KitMode.POT_PVP) {
-				if (s.rng.nextBoolean()) {
+				if (plan.startSubSkill == 1) {
 					int hpSlot = InventoryObs.findHealPotSlot(agent);
 					if (hpSlot >= 0) { agent.getInventory().setSelectedSlot(hpSlot); agent.setHealth(7f + s.rng.nextInt(5)); minD = 4f; maxD = 7f; }
 				} else {
@@ -217,15 +216,14 @@ public final class ArenaServer {
 					if (bSlot >= 0) { agent.getInventory().setSelectedSlot(bSlot); minD = 11f; maxD = 15f; }
 				}
 			} else if (s.activeKit == EpisodePlan.KitMode.SMP_FULL) {
-				int sub = s.rng.nextInt(4);
-				if (sub == 0) {
+				if (plan.startSubSkill == 1) {
 					int axeSlot = InventoryObs.findHotbarSlot(agent, dev.swordai.core.rl.ObsSpec.SF_AXE);
 					if (axeSlot >= 0) {
 						agent.getInventory().setSelectedSlot(axeSlot);
 						minD = 2.6f; maxD = 4.0f;
 						if (s.activePilot == null) s.sparBot.forceShield(24);
 					}
-				} else if (sub == 1) {
+				} else if (plan.startSubSkill == 2) {
 					if (s.rng.nextFloat() < 0.35f) {
 						int fr = InventoryObs.findFireResPotSlot(agent);
 						if (fr >= 0) { agent.getInventory().setSelectedSlot(fr); agent.igniteForTicks(120); minD = 7f; maxD = 12f; }
@@ -233,7 +231,7 @@ public final class ArenaServer {
 						int bSlot = s.rng.nextBoolean() ? InventoryObs.findSpeedPotSlot(agent) : InventoryObs.findStrengthPotSlot(agent);
 						if (bSlot >= 0) { agent.getInventory().setSelectedSlot(bSlot); minD = 11f; maxD = 15f; }
 					}
-				} else if (sub == 2) {
+				} else if (plan.startSubSkill == 3) {
 					int gp = InventoryObs.findGapOnlySlot(agent);
 					if (gp >= 0) { agent.getInventory().setSelectedSlot(gp); agent.setHealth(8f + s.rng.nextInt(4)); minD = 6f; maxD = 10f; }
 				} else {
@@ -242,6 +240,8 @@ public final class ArenaServer {
 				}
 			}
 		}
+		// Sync server-chosen hotbar slot to client immediately so LocalPlayer never overwrites it with the previous episode's slot!
+		agent.connection.send(new net.minecraft.network.protocol.game.ClientboundSetHeldSlotPacket(agent.getInventory().getSelectedSlot()));
 		if (plan.forceBotShieldTicks > 0 && !InventoryObs.isShield(s.bot.getOffhandItem())) {
 			int sh = InventoryObs.findHotbarSlot(s.bot, dev.swordai.core.rl.ObsSpec.SF_SHIELD);
 			if (sh >= 0) { s.bot.setItemInHand(InteractionHand.OFF_HAND, s.bot.getInventory().getItem(sh).copy()); s.bot.getInventory().setItem(sh, ItemStack.EMPTY); }

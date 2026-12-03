@@ -104,8 +104,12 @@ public final class LeagueLearner {
 	public void recordStyle(float[] styleProbs, float styleWeight) { rollout.setStyle(styleProbs, styleWeight); }
 
 	public LeaguePpo.Stats update(float bootstrap, SwordNet priorNet, float priorWeight, float kickWeight) {
+		return update(bootstrap, priorNet, priorWeight, kickWeight, false);
+	}
+
+	public LeaguePpo.Stats update(float bootstrap, SwordNet priorNet, float priorWeight, float kickWeight, boolean freezePointer) {
 		rollout.computeGae(bootstrap, LeaguePpo.GAMMA, LeaguePpo.LAMBDA);
-		LeaguePpo.Stats s = ppo.update(actor, critic, rollout, priorNet, priorWeight, kickWeight);
+		LeaguePpo.Stats s = ppo.update(actor, critic, rollout, priorNet, priorWeight, kickWeight, freezePointer);
 		rollout.clear(); updates++;
 		return s;
 	}

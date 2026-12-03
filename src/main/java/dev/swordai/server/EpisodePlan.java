@@ -22,6 +22,8 @@ public final class EpisodePlan {
 	public double[] scene;
 	/** When > 0 (e.g. OPP_SHIELD_UP MoveSearch trials), SparBot raises and holds its offhand Shield from tick 0. */
 	public int forceBotShieldTicks;
+	/** Stage 8 training-only Lock-In-Hand sub-skill curriculum (0 = normal Sword start, 1..4 = start holding Pot/Axe/Buff/Gap/Pearl/Web; NEVER used in checks). */
+	public int startSubSkill;
 	public float minDistance = 2.6f;
 	public float maxDistance = 5.5f;
 	public float maxBearingDeg = 35f;

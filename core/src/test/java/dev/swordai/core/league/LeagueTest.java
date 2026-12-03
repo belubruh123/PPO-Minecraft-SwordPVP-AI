@@ -1112,7 +1112,7 @@ final class LeagueTest {
 		System.arraycopy(weights, 0, ws.dLogits, 0, weights.length);
 		net.backward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain, zH, zS, null, null, null);
 
-		Param[] checkParams = {net.terrStepBias, net.axeBreakBias, net.smpAimGate};
+		Param[] checkParams = {net.terrStepBias, net.axeBreakBias, net.smpAimGate, net.itemUseBias};
 		float eps = 1e-3f;
 		for (Param p : checkParams) {
 			float analytic = ws.grads[p.id][0];
@@ -1129,6 +1129,28 @@ final class LeagueTest {
 			double numeric = (lPlus - lMinus) / (2.0 * eps);
 			assertEquals(numeric, analytic, 1e-2, "Gradient mismatch for " + p.name);
 		}
+		// Verify Stage 8 Phase A freezePointer keeps ptrQ/ptrTac2/hold.b bit-for-bit frozen while tacHeads & slot.ptrTac1 & itemUseBias train freely!
+		LeagueLearner l = new LeagueLearner(64, 148L);
+		java.util.Map<String, float[]> ptrBefore = new java.util.HashMap<>();
+		for (Param p : l.actor.params.params()) if (SwordNet.isPointerOutputParam(p.name)) ptrBefore.put(p.name, p.w.clone());
+		float itemUseBefore = l.actor.itemUseBias.w[0];
+		LeagueLearner.Decision dec = new LeagueLearner.Decision();
+		for (int t = 0; t < 64; t++) {
+			Obs o2 = randomObs(rng);
+			Arrays.fill(o2.slots, 0f);
+			putSlot(o2.slots, 0, ObsSpec.SF_SWORD, 0.85f, 0f);
+			putSlot(o2.slots, 2, ObsSpec.SF_POTION, 1.0f, 1f);
+			o2.priv[ObsSpec.PV_KIT_HAS_AXE] = 1f;
+			int lockMask = ActionSpace.PHASE1_HEADS & ~(1 << ActionSpace.HOTBAR_SLOT) & ~(1 << ActionSpace.OFFHAND_SWAP);
+			l.decide(o2, lockMask, false, 1f, dec);
+			assertEquals(0, dec.action[ActionSpace.HOTBAR_SLOT], "Lock-In-Hand mask must prevent tick-0 hotbar switches");
+			l.record(o2, lockMask, dec, t == 63 ? 1f : 0f, t == 63, null, 0f);
+		}
+		l.update(0f, null, 0f, 0f, true);
+		for (Param p : l.actor.params.params()) {
+			if (SwordNet.isPointerOutputParam(p.name)) assertArrayEquals(ptrBefore.get(p.name), p.w, 0f, "Phase A freezePointer must freeze " + p.name);
+		}
+		assertNotEquals(itemUseBefore, l.actor.itemUseBias.w[0], "Phase A must still train consumable itemUseBias freely");
 	}
 
 	@Test
