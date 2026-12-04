@@ -49,6 +49,7 @@ public final class LeagueLearner {
 	public float[] lastHistIn() { return lastHistIn; }
 	public float[] lastSeenIn() { return lastSeenIn; }
 	public float[] lastHiddenIn() { return lastHIn; }
+	public int bestBackpackSlot(float[] slots) { return actor.slotEncoder.bestBackpackSlot(slots, actorWs.step.slotCache); }
 
 	public static final class Decision {
 		public final int[] action = new int[ActionSpace.HEADS];
@@ -295,10 +296,11 @@ public final class LeagueLearner {
 					copyRows(sw, sm, sv, p, s6 ? ObsSpec.STAGE6_VEC_HEAD_MASK : ObsSpec.STAGE7_VEC_HEAD_MASK, ObsSpec.VEC_HEAD_MASK, ActionSpace.HEADS, cols);
 				}
 			}
-			// 1c. Slot encoder widening from legacy 16 -> 24 compositional item/potion/food features (zero-init new rows -> exact Net2Net identity!)
-			else if (p.name.equals("slot.in.w") && sw.length == ObsSpec.LEGACY_SLOT_FEATS * SlotEncoder.SLOT_DIM) {
+			// 1c. Slot encoder widening from legacy 16 or Stage 8 24 -> 25 compositional item/potion/food/block features (zero-init new rows -> exact Net2Net identity!)
+			else if (p.name.equals("slot.in.w") && sw.length % SlotEncoder.SLOT_DIM == 0 && sw.length < p.w.length) {
+				int oldRows = sw.length / SlotEncoder.SLOT_DIM;
 				zeroParam(p);
-				copyRows(sw, sm, sv, p, 0, 0, ObsSpec.LEGACY_SLOT_FEATS, SlotEncoder.SLOT_DIM);
+				copyRows(sw, sm, sv, p, 0, 0, oldRows, SlotEncoder.SLOT_DIM);
 			}
 			// 1d. Tactical pointer MLP widening from Stage 6/7 (16/24/32 -> 40): preserve existing rows, zero new rows!
 			else if (p.name.equals("slot.ptrTac1.w") && sw.length % SlotEncoder.SLOT_DIM == 0 && sw.length < p.w.length) {

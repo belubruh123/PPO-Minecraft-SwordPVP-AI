@@ -17,7 +17,7 @@ import java.util.*;
  * - Factorised + autoregressive heads (11 heads, 54 logits)
  */
 public final class SwordNet {
-	static final int BRANCH = 64, BLOCK_HIDDEN = 256, AR_JUMP = 5, LEGACY_AR_USE = 4, AR_USE = 10, AR_ATTACK = 12, LEGACY_AR_ATTACK = 7, TERRAIN_DIM = 32;
+	static final int BRANCH = 64, BLOCK_HIDDEN = 256, AR_JUMP = 5, LEGACY_AR_USE = 4, AR_USE = 16, AR_ATTACK = 12, LEGACY_AR_ATTACK = 7, TERRAIN_DIM = 32;
 	public static final int OLD = 128, NEW = 128, TOP = OLD + NEW, CAT = 3 * BRANCH;
 	private static final int JUMP_AT = ActionSpace.OFFSETS[ActionSpace.JUMP];
 	private static final int USE_AT = ActionSpace.OFFSETS[ActionSpace.USE_ITEM];
@@ -114,7 +114,7 @@ public final class SwordNet {
 		heads.bias.w[ActionSpace.OFFSETS[ActionSpace.USE_ITEM] + 1] = 0f;
 		heads.bias.w[ActionSpace.OFFSETS[ActionSpace.OFFHAND_SWAP]] = 4.5f;
 		heads.bias.w[ActionSpace.OFFSETS[ActionSpace.OFFHAND_SWAP] + 1] = 0f;
-		heads.bias.w[ActionSpace.OFFSETS[ActionSpace.INVENTORY]] = 4.5f;
+		heads.bias.w[ActionSpace.OFFSETS[ActionSpace.INVENTORY]] = 2.5f;
 		heads.bias.w[ActionSpace.OFFSETS[ActionSpace.INVENTORY] + 1] = 0f;
 	}
 
@@ -124,12 +124,12 @@ public final class SwordNet {
 		final float[] cat = new float[CAT], wide = new float[64], oldT = new float[OLD], newT = new float[NEW];
 		final float[] terrH = new float[TERRAIN_DIM];
 		final float[] topPre = new float[TOP], moeRouterIn = new float[MOE_ROUTER_IN], top = new float[TOP], ptrIn = new float[PTR_IN], tacIn = new float[SlotEncoder.TAC_DIM];
-		boolean ownUsing, heldSmpItem, heldConsumable, stepAhead, heldAxeOppShield;
+		boolean ownUsing, heldSmpItem, heldConsumable, stepAhead, heldAxeOppShield, useMainAllowed, applyUseHold;
 		float aimGateVal;
 		final float[] preGateAim = new float[JUMP_AT];
 		final float[] hOut = new float[ObsMemory.GRU_HIDDEN];
 		final Gru.StepCache gruCache = gru.newStepCache();
-		final SlotEncoder.Cache slotCache = slotEncoder.newCache();
+		public final SlotEncoder.Cache slotCache = slotEncoder.newCache();
 		public final MoEBlock.Cache moeCache = moe.newCache();
 		final ResBlock.Cache[] oldCaches = new ResBlock.Cache[oldBlocks.length], newCaches = new ResBlock.Cache[newBlocks.length];
 		final float[] base = new float[ActionSpace.TOTAL_LOGITS], arJumpIn = new float[AR_JUMP], arUseIn = new float[AR_USE], arAttackIn = new float[AR_ATTACK];
@@ -233,9 +233,7 @@ public final class SwordNet {
 		for (int i = 0; i < ActionSpace.TOTAL_LOGITS; i++) {
 			sc.base[i] += ws.histLogits[i] + ws.seenLogits[i] + ws.gruLogits[i] + ws.kitLogits[i] + ws.terrLogits[i];
 		}
-		// Schmitt-trigger hysteresis on sustained item use (Shield 5t warmup / Golden Apple 32t eat; zero effect on Pure Sword or instant Splash Potions).
 		sc.ownUsing = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING] >= 0.5f;
-		if (sc.ownUsing) sc.base[USE_AT + 1] += useHoldBias.w[0];
 		sc.stepAhead = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD] >= 0.5f;
 		if (sc.stepAhead) sc.base[JUMP_AT + 1] += terrStepBias.w[0];
 		// AlphaStar Target-Item Pointer Head EXCLUSIVELY owns HOTBAR_SLOT logits -> strictly permutation-equivariant to hotbar order!
@@ -267,22 +265,34 @@ public final class SwordNet {
 		sc.tacIn[21] = Math.max(vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_LEFT], vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_RAY_RIGHT]);
 		sc.tacIn[22] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_SINCE_HIT_TAKEN];
 		sc.tacIn[23] = Math.max(0f, 0.45f - hp) * 2.5f;
-		// Exact selected-item + offhand + Stage 8 compositional HUD/splash/ledge cues (100% permutation-invariant!)
+		// Exact selected-item + offhand + Stage 8/9 compositional potion-type, block, and backpack refill cues (100% permutation-invariant!)
 		Arrays.fill(sc.tacIn, 24, SlotEncoder.TAC_DIM, 0f);
 		boolean heldAxeSlot = false;
+		int hbHeals = 0, bpHeals = 0;
 		for (int slIdx = 0; slIdx < ObsSpec.HOTBAR_SLOTS; slIdx++) {
 			int off = slIdx * ObsSpec.SLOT_FEATS;
-			if (sl[off + ObsSpec.SF_SELECTED] >= 0.5f && sl[off + ObsSpec.SF_PRESENT] >= 0.5f) {
-				heldAxeSlot = sl[off + ObsSpec.SF_AXE] >= 0.5f;
-				sc.tacIn[24] = sl[off + ObsSpec.SF_GAP];
-				sc.tacIn[25] = sl[off + ObsSpec.SF_POTION];
-				sc.tacIn[26] = sl[off + ObsSpec.SF_PEARL];
-				sc.tacIn[27] = sl[off + ObsSpec.SF_WEB];
-				sc.tacIn[28] = sl[off + ObsSpec.SF_TOTEM];
-				sc.tacIn[31] = sl[off + ObsSpec.SF_COOLDOWN];
-				sc.tacIn[39] = sl[off + ObsSpec.SF_IS_SPLASH];
-				break;
+			if (sl[off + ObsSpec.SF_PRESENT] >= 0.5f) {
+				if (sl[off + ObsSpec.SF_EFF_HEAL] >= 0.5f) hbHeals++;
+				if (sl[off + ObsSpec.SF_SELECTED] >= 0.5f) {
+					heldAxeSlot = sl[off + ObsSpec.SF_AXE] >= 0.5f;
+					sc.tacIn[24] = sl[off + ObsSpec.SF_GAP];
+					sc.tacIn[25] = sl[off + ObsSpec.SF_POTION];
+					sc.tacIn[26] = sl[off + ObsSpec.SF_PEARL];
+					sc.tacIn[27] = sl[off + ObsSpec.SF_WEB];
+					sc.tacIn[28] = sl[off + ObsSpec.SF_TOTEM];
+					sc.tacIn[31] = sl[off + ObsSpec.SF_COOLDOWN];
+					sc.tacIn[39] = sl[off + ObsSpec.SF_IS_SPLASH];
+					sc.tacIn[40] = sl[off + ObsSpec.SF_EFF_HEAL];
+					sc.tacIn[41] = sl[off + ObsSpec.SF_EFF_SPEED];
+					sc.tacIn[42] = sl[off + ObsSpec.SF_EFF_STRENGTH];
+					sc.tacIn[43] = sl[off + ObsSpec.SF_EFF_FIRE_RES];
+					sc.tacIn[44] = sl[off + ObsSpec.SF_BLOCK];
+				}
 			}
+		}
+		for (int b = 0; b < ObsSpec.BACKPACK_SLOTS; b++) {
+			int off = (ObsSpec.OFFHAND_SLOT + 1 + b) * ObsSpec.SLOT_FEATS;
+			if (sl[off + ObsSpec.SF_PRESENT] >= 0.5f && sl[off + ObsSpec.SF_EFF_HEAL] >= 0.5f) bpHeals++;
 		}
 		int ohOff = ObsSpec.OFFHAND_SLOT * ObsSpec.SLOT_FEATS;
 		if (sl[ohOff + ObsSpec.SF_PRESENT] >= 0.5f) {
@@ -296,11 +306,25 @@ public final class SwordNet {
 		sc.tacIn[36] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_ON_FIRE];
 		sc.tacIn[37] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_IN_WEB];
 		sc.tacIn[38] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_STEP_AHEAD];
+		sc.tacIn[45] = Math.min(1f, hbHeals / 4f);
+		sc.tacIn[46] = Math.min(1f, bpHeals / 8f);
+		sc.tacIn[47] = vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_INV_OPEN];
 		slotEncoder.writePointerLogits(sc.ptrIn, sc.tacIn, sc.ownUsing, sc.base, sc.slotCache);
-		// Dedicated SMP tactical auxiliary head + learnable consumable aim gate + 0-charge Axe unblock (exact 0.000000 change on Pure Sword!).
+		// Dedicated SMP tactical auxiliary head + zero-leak offhand USE gate + learnable consumable aim gate + 0-charge Axe unblock (0.000 drift on Pure Sword!).
 		sc.heldAxeOppShield = (heldAxeSlot || sc.tacIn[7] >= 0.5f) && sc.tacIn[10] >= 0.5f;
 		if (sc.heldAxeOppShield) sc.base[ATTACK_AT + 1] += axeBreakBias.w[0];
-		sc.heldConsumable = sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f || sc.tacIn[26] >= 0.5f || sc.tacIn[27] >= 0.5f;
+		sc.heldConsumable = sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f || sc.tacIn[26] >= 0.5f
+				|| sc.tacIn[27] >= 0.5f || sc.tacIn[44] >= 0.5f;
+		boolean hasOffhandShield = sc.tacIn[29] >= 0.5f;
+		sc.useMainAllowed = hasOffhandShield || sc.heldConsumable || sc.tacIn[28] >= 0.5f;
+		if (!sc.useMainAllowed) {
+			// Zero-Leak Offhand Gate: holding Sword/Axe WITHOUT offhand Shield (e.g. Pot-PvP offhand Steak!)
+			// NEVER receives SMP Shield-blocking logits from offhand-blind heads/histHeads/seenHeads/gruHeads/terrHeads!
+			sc.base[USE_AT] = heads.bias.w[USE_AT] + ws.kitLogits[USE_AT];
+			sc.base[USE_AT + 1] = heads.bias.w[USE_AT + 1] + ws.kitLogits[USE_AT + 1];
+		}
+		sc.applyUseHold = sc.ownUsing && (sc.useMainAllowed || sc.tacIn[16] < 0.70f);
+		if (sc.applyUseHold) sc.base[USE_AT + 1] += useHoldBias.w[0];
 		if (sc.heldConsumable) {
 			sc.base[USE_AT + 1] += itemUseBias.w[0];
 			float g = 1f / (1f + (float) Math.exp(-smpAimGate.w[0]));
@@ -310,8 +334,8 @@ public final class SwordNet {
 				sc.base[i] *= g;
 			}
 		}
-		sc.heldSmpItem = heldAxeSlot || sc.tacIn[7] >= 0.5f || sc.tacIn[24] >= 0.5f || sc.tacIn[25] >= 0.5f
-				|| sc.tacIn[26] >= 0.5f || sc.tacIn[27] >= 0.5f || sc.tacIn[28] >= 0.5f;
+		boolean invRefillState = sc.tacIn[47] >= 0.5f || (sc.tacIn[45] < 0.05f && sc.tacIn[46] > 0.05f);
+		sc.heldSmpItem = heldAxeSlot || sc.tacIn[7] >= 0.5f || sc.heldConsumable || sc.tacIn[28] >= 0.5f || invRefillState;
 		if (sc.heldSmpItem) {
 			tacHeads.forward(sc.slotCache.tacH, 0, ws.tacLogits, 0);
 			for (int i = 0; i < ActionSpace.TOTAL_LOGITS; i++) {
@@ -343,6 +367,12 @@ public final class SwordNet {
 		sc.arUseIn[7] = sc.tacIn[39];
 		sc.arUseIn[8] = sc.tacIn[24];
 		sc.arUseIn[9] = Math.max(sc.tacIn[26], sc.tacIn[27]);
+		sc.arUseIn[10] = sc.tacIn[40];
+		sc.arUseIn[11] = sc.tacIn[41];
+		sc.arUseIn[12] = sc.tacIn[42];
+		sc.arUseIn[13] = sc.tacIn[43];
+		sc.arUseIn[14] = sc.tacIn[44];
+		sc.arUseIn[15] = sc.tacIn[15] >= 0.64f ? 1f : 0f; // pitch >= 58 deg (staring down at feet for Splash Pot!)
 		arUse.forward(sc.arUseIn, 0, ws.arOut, 0);
 		sc.logits[USE_AT] = sc.base[USE_AT] + ws.arOut[0];
 		sc.logits[USE_AT + 1] = sc.base[USE_AT + 1] + ws.arOut[1];
@@ -439,7 +469,7 @@ public final class SwordNet {
 		arJump.backward(sc.arJumpIn, 0, ws.dLogits, JUMP_AT, null, 0, ws.grads);
 		arUse.backward(sc.arUseIn, 0, ws.dLogits, USE_AT, null, 0, ws.grads);
 		arAttack.backward(sc.arAttackIn, 0, ws.dLogits, ATTACK_AT, null, 0, ws.grads);
-		if (sc.ownUsing) ws.grads[useHoldBias.id][0] += ws.dLogits[USE_AT + 1];
+		if (sc.applyUseHold) ws.grads[useHoldBias.id][0] += ws.dLogits[USE_AT + 1];
 		if (sc.heldConsumable) ws.grads[itemUseBias.id][0] += ws.dLogits[USE_AT + 1];
 		if (sc.stepAhead) ws.grads[terrStepBias.id][0] += ws.dLogits[JUMP_AT + 1];
 		if (sc.heldAxeOppShield) ws.grads[axeBreakBias.id][0] += ws.dLogits[ATTACK_AT + 1];
@@ -460,10 +490,17 @@ public final class SwordNet {
 			ws.grads[smpAimGate.id][0] += dg * g * (1f - g);
 		}
 
+		// kitHeads ALWAYS contributes to USE_ITEM (even when offhand-blind heads are gated off on Pot-PvP offhand Steak!):
+		kitHeads.backward(sc.slotCache.kitCtx, 0, ws.dBaseLogits, 0, ws.dKitCtx, 0, ws.grads);
+		if (!sc.useMainAllowed) {
+			ws.grads[heads.bias.id][USE_AT] += ws.dBaseLogits[USE_AT];
+			ws.grads[heads.bias.id][USE_AT + 1] += ws.dBaseLogits[USE_AT + 1];
+			ws.dBaseLogits[USE_AT] = 0f;
+			ws.dBaseLogits[USE_AT + 1] = 0f;
+		}
 		heads.backward(sc.top, 0, ws.dBaseLogits, 0, ws.dTop, 0, ws.grads);
 		histHeads.backward(hist, 0, ws.dBaseLogits, 0, null, 0, ws.grads);
 		seenHeads.backward(seen, 0, ws.dBaseLogits, 0, null, 0, ws.grads);
-		kitHeads.backward(sc.slotCache.kitCtx, 0, ws.dBaseLogits, 0, ws.dKitCtx, 0, ws.grads);
 		terrHeads.backward(sc.terrH, 0, ws.dBaseLogits, 0, ws.dTerrH, 0, ws.grads);
 		if (gruEnabled) gruHeads.backward(sc.hOut, 0, ws.dBaseLogits, 0, ws.dH, 0, ws.grads);
 		else Arrays.fill(ws.dH, 0f);

@@ -21,12 +21,13 @@ public final class SlotEncoder {
 	public static final int STAGE6_TAC_DIM = 16;
 	public static final int STAGE7A_TAC_DIM = 24;
 	public static final int STAGE7_TAC_DIM = 32;
-	public static final int TAC_DIM = 40;
+	public static final int STAGE8_TAC_DIM = 40;
+	public static final int TAC_DIM = 48;
 	/** Soft-capping bounds (Gemma/AlphaZero logit tanh cap): main trunk is bounded to +/-1.5 so it can NEVER drown out the +/-6.0 tactical MLP! */
 	public static final float C_MAIN = 1.5f;
 	public static final float C_TAC = 6.0f;
-	/** Default calm hold-current-slot hysteresis bias (+2.0 balances clean melee dwell with instant C_TAC=±6.0 switching at play-temp T=0.65!). */
-	public static final float INIT_HOLD_BIAS = 2.0f;
+	/** Default calm hold-current-slot hysteresis bias (+1.6 balances clean melee dwell with sharp C_TAC=±6.0 switching at play-temp T=0.65!). */
+	public static final float INIT_HOLD_BIAS = 1.6f;
 	/** Default mid-use hysteresis bias (+5.5 on top of +0.8 holdBias = +6.3 total so 32-tick Golden Apples & Drinkable Potions finish cleanly!). */
 	public static final float INIT_USE_HOLD_BIAS = 5.5f;
 	/** AlphaStar invalid-action mask logit for empty or untrained hotbar slots (finite even after /PLAY_TEMP). */
@@ -63,7 +64,7 @@ public final class SlotEncoder {
 		useHoldBias.w[0] = INIT_USE_HOLD_BIAS;
 	}
 
-	/** Strict trained Stage-7 SMP item filter: allows Sword/Axe/Shield/Gap+Food/Potion/Pearl/Web/Totem; masks Armor/XP/Other & backpack (0.000% OOD drift). */
+	/** Strict trained Stage-9 SMP item filter: allows Sword/Axe/Shield/Gap+Food/Potion/Pearl/Web/Totem/SolidBlock; masks Armor/XP/Other junk (0.000% OOD drift). */
 	public static boolean isPhase1Usable(float[] slots, int off) {
 		return slots[off + ObsSpec.SF_PRESENT] >= 0.5f
 				&& (slots[off + ObsSpec.SF_SWORD] >= 0.5f
@@ -73,7 +74,33 @@ public final class SlotEncoder {
 				|| slots[off + ObsSpec.SF_POTION] >= 0.5f
 				|| slots[off + ObsSpec.SF_PEARL] >= 0.5f
 				|| slots[off + ObsSpec.SF_WEB] >= 0.5f
-				|| slots[off + ObsSpec.SF_TOTEM] >= 0.5f);
+				|| slots[off + ObsSpec.SF_TOTEM] >= 0.5f
+				|| slots[off + ObsSpec.SF_BLOCK] >= 0.5f);
+	}
+
+	/**
+	 * Pure neural backpack pointer (used when InventoryScreen E is open): scores all 27 backpack slots (10..36)
+	 * with the same learned {@code slotIn -> slotKey} and {@code tacQ} query, returning the highest-scoring usable
+	 * inventory index (9..35 in vanilla Player Inventory), or -1 if no usable backpack items exist.
+	 */
+	public int bestBackpackSlot(float[] slots, Cache c) {
+		if (!c.hasTac) return -1;
+		float[] embTmp = new float[SLOT_DIM], keyTmp = new float[SLOT_DIM];
+		int bestInvIdx = -1;
+		float bestScore = Float.NEGATIVE_INFINITY;
+		for (int b = 0; b < ObsSpec.BACKPACK_SLOTS; b++) {
+			int slIdx = ObsSpec.OFFHAND_SLOT + 1 + b;
+			int off = slIdx * ObsSpec.SLOT_FEATS;
+			if (!isPhase1Usable(slots, off)) continue;
+			slotIn.forward(slots, off, embTmp, 0);
+			for (int j = 0; j < SLOT_DIM; j++) if (embTmp[j] < 0f) embTmp[j] = 0f;
+			slotKey.forward(embTmp, 0, keyTmp, 0);
+			float dot = 0f;
+			for (int j = 0; j < SLOT_DIM; j++) dot += c.tacQ[j] * keyTmp[j];
+			// Slight preference for heal/consumable stacks over duplicate tools is learned via tacQ · k_s!
+			if (dot > bestScore) { bestScore = dot; bestInvIdx = 9 + b; }
+		}
+		return bestInvIdx;
 	}
 
 	public final class Cache {

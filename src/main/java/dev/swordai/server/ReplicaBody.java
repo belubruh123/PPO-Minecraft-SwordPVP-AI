@@ -268,6 +268,8 @@ public final class ReplicaBody {
 					mh.use(body.level(), body, InteractionHand.MAIN_HAND);
 				} else if (InventoryObs.isWeb(mh)) {
 					placeWeb(body, mh);
+				} else if (InventoryObs.isBlock(mh)) {
+					placeBlock(body, mh);
 				} else if (InventoryObs.isGap(mh) || (InventoryObs.isFood(mh) && body.getFoodData().needsFood())
 						|| InventoryObs.isPotion(mh)
 						|| (InventoryObs.isShield(mh) && !body.getCooldowns().isOnCooldown(mh))) {
@@ -323,6 +325,20 @@ public final class ReplicaBody {
 		level.setBlock(place, net.minecraft.world.level.block.Blocks.COBWEB.defaultBlockState(), 3);
 		ArenaServer.notePlacedWeb(place);
 		webStack.shrink(1);
+	}
+
+	private static void placeBlock(ServerPlayer body, ItemStack blockStack) {
+		if (!(blockStack.getItem() instanceof net.minecraft.world.item.BlockItem bi)) return;
+		HitResult hit = body.pick(body.blockInteractionRange(), 1f, false);
+		if (!(hit instanceof net.minecraft.world.phys.BlockHitResult bhr) || bhr.getType() != HitResult.Type.BLOCK) return;
+		net.minecraft.core.BlockPos place = bhr.getBlockPos().relative(bhr.getDirection());
+		var level = body.level();
+		if (!level.getBlockState(place).canBeReplaced()) return;
+		AABB box = new AABB(place);
+		if (body.getBoundingBox().intersects(box)) return;
+		level.setBlock(place, bi.getBlock().defaultBlockState(), 3);
+		ArenaServer.notePlacedWeb(place);
+		blockStack.shrink(1);
 	}
 
 	private void remember(ServerPlayer body, Vec3 eyePos, float yaw, float pitch) {

@@ -84,6 +84,7 @@ final class Observer {
 		b.hunger = me.getFoodData().getFoodLevel() / 20f;
 		b.saturation = Math.min(1f, me.getFoodData().getSaturationLevel() / 20f);
 		b.absorption = Math.min(1f, me.getAbsorptionAmount() / 16f);
+		b.invOpen = Minecraft.getInstance().screen instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen;
 	}
 
 	void fillActorOnly(Obs obs, LocalPlayer me, Player opponent, double fallbackFloorY, SessionClock clock,

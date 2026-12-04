@@ -598,16 +598,17 @@ final class LeagueTest {
 		}
 		se.backward(slots, top, tac, dLogits, dKit, sc, ss, dTop, sgr);
 
+		float slotEps = 5e-3f;
 		double maxRelSlot = 0, wNum = 0, wAna = 0;
 		String wName = "";
 		int wIdx = -1;
 		for (Param p : sps.params()) {
 			for (int idx = 0; idx < p.w.length; idx += Math.max(1, p.w.length / 5)) {
 				float orig = p.w[idx];
-				p.w[idx] = orig + eps; double lp = slotLoss(se, slots, top, tac, kitTgt, ptrTgt);
-				p.w[idx] = orig - eps; double lm = slotLoss(se, slots, top, tac, kitTgt, ptrTgt);
+				p.w[idx] = orig + slotEps; double lp = slotLoss(se, slots, top, tac, kitTgt, ptrTgt);
+				p.w[idx] = orig - slotEps; double lm = slotLoss(se, slots, top, tac, kitTgt, ptrTgt);
 				p.w[idx] = orig;
-				double num = (lp - lm) / (2 * eps), ana = sgr[p.id][idx];
+				double num = (lp - lm) / (2 * slotEps), ana = sgr[p.id][idx];
 				double rel = Math.abs(num - ana) / Math.max(1e-2, Math.abs(num) + Math.abs(ana));
 				if (rel > maxRelSlot) { maxRelSlot = rel; wName = p.name; wIdx = idx; wNum = num; wAna = ana; }
 			}
@@ -771,7 +772,8 @@ final class LeagueTest {
 		dev.swordai.core.rl.Policy.allProbs(ws.step.logits, p);
 		assertTrue(p[ActionSpace.OFFSETS[ActionSpace.USE_ITEM]] > 0.75f, "Tick-0 USE_ITEM=0 should dominate when SC_OWN_USING=0");
 		assertTrue(p[ActionSpace.OFFSETS[ActionSpace.OFFHAND_SWAP]] > 0.85f, "Tick-0 OFFHAND_SWAP=0 should dominate");
-		// Verify Schmitt-trigger useHoldBias sustains USE_ITEM=1 cleanly once SC_OWN_USING=1 (solves 1.8t Bernoulli shield flicking!)
+		// Verify Schmitt-trigger useHoldBias sustains USE_ITEM=1 cleanly once SC_OWN_USING=1 with Shield (solves 1.8t Bernoulli shield flicking!)
+		putSlot(probe.slots, ObsSpec.OFFHAND_SLOT, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
 		probe.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING] = 1f;
 		learner.actor.forward(ws, ws.step, probe.peri, probe.fovea, probe.vec, probe.slots, probe.terrain,
 				new float[ObsMemory.HIST], new float[ObsMemory.SEEN], new float[ObsMemory.GRU_HIDDEN], null);
@@ -972,9 +974,9 @@ final class LeagueTest {
 
 	@Test
 	void stage8CompositionalOffhandAndPotionSlotsDistinct() {
-		assertEquals(24, ObsSpec.SLOT_FEATS);
+		assertEquals(25, ObsSpec.SLOT_FEATS);
 		assertEquals(165, ObsSpec.VEC);
-		assertEquals(40, SlotEncoder.TAC_DIM);
+		assertEquals(48, SlotEncoder.TAC_DIM);
 		SwordNet net = new SwordNet(146L);
 		// Give slotIn/ptrTac2/tacHeads non-zero weights so compositional differences propagate cleanly to logits:
 		Random rng = new Random(146L);
@@ -1253,6 +1255,172 @@ final class LeagueTest {
 			assertArrayEquals(seq.critic.params.params().get(i).w, par.critic.params.params().get(i).w, 1e-5f,
 					"Parallel PPO critic param mismatch: " + seq.critic.params.params().get(i).name);
 		}
+	}
+
+	@Test
+	void stage9ZeroLeakOffhandUseItemGateAndExactGradients() {
+		SwordNet net = new SwordNet(149L);
+		Random rng = new Random(149L);
+		for (Param p : net.params.params()) {
+			if (p.name.equals("heads.w") || p.name.equals("kit.heads.w") || p.name.equals("ar.use.w")
+					|| p.name.equals("gru.heads.w") || p.name.equals("hist.heads.w") || p.name.equals("seen.heads.w")
+					|| p.name.equals("terr.heads.w")) {
+				for (int i = 0; i < p.w.length; i++) p.w[i] = (float) (rng.nextGaussian() * 0.25);
+			}
+		}
+		Obs oSteak = randomObs(rng);
+		Arrays.fill(oSteak.slots, 0f);
+		oSteak.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_SWORD] = 1f;
+		oSteak.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_HELD_AXE] = 0f;
+		oSteak.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_USING] = 1f;
+		oSteak.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HUNGER] = 0.85f; // high hunger -> useHoldBias must NOT hold offhand Steak!
+		oSteak.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_INV_OPEN] = 0f;
+		putSlot(oSteak.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(oSteak.slots, ObsSpec.OFFHAND_SLOT, ObsSpec.SF_GAP, 0.40f, 0.5f);
+		oSteak.slots[ObsSpec.OFFHAND_SLOT * ObsSpec.SLOT_FEATS + ObsSpec.SF_FOOD_VALUE] = 1.0f;
+
+		Obs oShield = new Obs();
+		oShield.copyFrom(oSteak);
+		Arrays.fill(oShield.slots, ObsSpec.OFFHAND_SLOT * ObsSpec.SLOT_FEATS, (ObsSpec.OFFHAND_SLOT + 1) * ObsSpec.SLOT_FEATS, 0f);
+		putSlot(oShield.slots, ObsSpec.OFFHAND_SLOT, ObsSpec.SF_SHIELD, 0.5f, 0.5f);
+
+		float[] hIn = new float[ObsMemory.GRU_HIDDEN], hist = new float[ObsMemory.HIST], seen = new float[ObsMemory.SEEN];
+		for (int i = 0; i < hIn.length; i++) hIn[i] = (float) rng.nextGaussian() * 0.4f;
+		for (int i = 0; i < hist.length; i++) hist[i] = (float) rng.nextGaussian() * 0.4f;
+		for (int i = 0; i < seen.length; i++) seen[i] = (float) rng.nextGaussian() * 0.4f;
+
+		SwordNet.Workspace ws = net.newWorkspace();
+		int useAt = ActionSpace.OFFSETS[ActionSpace.USE_ITEM];
+		net.forward(ws, ws.step, oSteak.peri, oSteak.fovea, oSteak.vec, oSteak.slots, oSteak.terrain, hist, seen, hIn, null);
+		float steakUse0 = ws.step.logits[useAt], steakUse1 = ws.step.logits[useAt + 1];
+		net.forward(ws, ws.step, oShield.peri, oShield.fovea, oShield.vec, oShield.slots, oShield.terrain, hist, seen, hIn, null);
+		float shieldUse1Before = ws.step.logits[useAt + 1];
+
+		// Inject massive +5.0 SMP Shield-blocking weights into EVERY offhand-blind head (heads/gru/hist/seen/terr)!
+		for (Param p : net.params.params()) {
+			if (p.name.equals("heads.w") || p.name.equals("gru.heads.w") || p.name.equals("hist.heads.w")
+					|| p.name.equals("seen.heads.w") || p.name.equals("terr.heads.w")) {
+				int inDim = p.w.length / ActionSpace.TOTAL_LOGITS;
+				for (int j = 0; j < inDim; j++) p.w[(useAt + 1) * inDim + j] += 5.0f;
+			}
+		}
+		// Offhand Steak MUST have EXACT 0.000000 leak from those offhand-blind heads!
+		net.forward(ws, ws.step, oSteak.peri, oSteak.fovea, oSteak.vec, oSteak.slots, oSteak.terrain, hist, seen, hIn, null);
+		assertEquals(steakUse0, ws.step.logits[useAt], 0f, "Offhand Steak USE=0 must have 0.000000 Shield leak");
+		assertEquals(steakUse1, ws.step.logits[useAt + 1], 0f, "Offhand Steak USE=1 must have 0.000000 Shield leak");
+		// Offhand Shield MUST receive the Shield-blocking logits strongly!
+		net.forward(ws, ws.step, oShield.peri, oShield.fovea, oShield.vec, oShield.slots, oShield.terrain, hist, seen, hIn, null);
+		assertTrue(Math.abs(ws.step.logits[useAt + 1] - shieldUse1Before) > 1.0f, "Offhand Shield must still receive trunk/GRU USE_ITEM logits");
+
+		// Finite-difference exact gradient verification on BOTH useMainAllowed=false (Steak) and useMainAllowed=true (Shield)!
+		byte[] act = new byte[ActionSpace.HEADS]; act[ActionSpace.FORWARD] = 1; act[ActionSpace.HOTBAR_SLOT] = 1;
+		float[] weights = new float[ActionSpace.TOTAL_LOGITS];
+		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT], hbEnd = hbOff + ActionSpace.SIZES[ActionSpace.HOTBAR_SLOT];
+		for (int i = 0; i < weights.length; i++) weights[i] = (i >= hbOff && i < hbEnd) ? 0f : (float) rng.nextGaussian();
+		float eps = 1e-3f;
+		for (Obs testObs : new Obs[]{oSteak, oShield}) {
+			net.forward(ws, ws.step, testObs.peri, testObs.fovea, testObs.vec, testObs.slots, testObs.terrain, hist, seen, hIn, null);
+			net.condition(ws, ws.step, act);
+			ParamSet.zeroGrads(ws.grads);
+			System.arraycopy(weights, 0, ws.dLogits, 0, weights.length);
+			net.backward(ws, ws.step, testObs.peri, testObs.fovea, testObs.vec, testObs.slots, testObs.terrain, hist, seen, null, null, null);
+			for (Param p : net.params.params()) {
+				if (!p.name.equals("heads.b") && !p.name.equals("kit.heads.w") && !p.name.equals("ar.use.w")
+						&& !p.name.equals("use.hold.b") && !p.name.equals("heads.w")) continue;
+				int step = Math.max(1, p.w.length / 8);
+				for (int idx = 0; idx < p.w.length; idx += step) {
+					float orig = p.w[idx], ana = ws.grads[p.id][idx];
+					p.w[idx] = orig + eps;
+					net.forward(ws, ws.step, testObs.peri, testObs.fovea, testObs.vec, testObs.slots, testObs.terrain, hist, seen, hIn, null);
+					net.condition(ws, ws.step, act);
+					double lp = 0; for (int i = 0; i < weights.length; i++) lp += (double) weights[i] * ws.step.logits[i];
+					p.w[idx] = orig - eps;
+					net.forward(ws, ws.step, testObs.peri, testObs.fovea, testObs.vec, testObs.slots, testObs.terrain, hist, seen, hIn, null);
+					net.condition(ws, ws.step, act);
+					double lm = 0; for (int i = 0; i < weights.length; i++) lm += (double) weights[i] * ws.step.logits[i];
+					p.w[idx] = orig;
+					double num = (lp - lm) / (2.0 * eps);
+					assertEquals(num, ana, 2e-2, "Stage 9 Zero-Leak USE gate grad mismatch on " + p.name + "[" + idx + "]");
+				}
+			}
+		}
+	}
+
+	@Test
+	void stage9SkillShapingRewardsAllTechniquesAndZeroOnPureSword() {
+		assertEquals(1.0f, SkillShaping.scale(0L), 1e-6f);
+		assertEquals(1.0f, SkillShaping.scale(700L * 64L), 1e-6f);
+		assertTrue(SkillShaping.scale(1050L * 64L) > 0.60f && SkillShaping.scale(1050L * 64L) < 0.75f);
+		assertEquals(0.35f, SkillShaping.scale(1400L * 64L), 1e-6f);
+		assertEquals(0.35f, SkillShaping.scale(5000L * 64L), 1e-6f);
+
+		SkillShaping.Events e = new SkillShaping.Events();
+		// Pure Sword MUST receive exact 0.0f regardless of events!
+		e.clear(); e.multiKit = false; e.axeBrokeNow = true; e.healPotUsedNow = true;
+		assertEquals(0f, SkillShaping.reward(e, 1f), 0f, "Pure Sword must receive exact 0.0f shaping");
+
+		// Foot-aimed Splash Heal at 6 hearts (+0.60) vs throwing far away (-0.40) vs panic-Strength (-0.50):
+		e.clear(); e.multiKit = true; e.healPotUsedNow = true; e.prevMyHp = 12f; e.myHp = 20f; e.pitchDeg = 72f;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Foot-aimed Splash Heal must be strongly rewarded");
+		e.clear(); e.multiKit = true; e.healPotUsedNow = true; e.prevMyHp = 12f; e.myHp = 12f; e.pitchDeg = 5f;
+		assertTrue(SkillShaping.reward(e, 1f) <= -0.35f, "Horizontal far-thrown Splash Heal must be punished");
+		e.clear(); e.multiKit = true; e.strengthPotUsedNow = true; e.myHp = 8f; e.dist = 3f; e.prevOwnStrength = 0f;
+		assertTrue(SkillShaping.reward(e, 1f) <= -0.45f, "Panic-splashing Strength at low HP must be strongly punished");
+
+		// Non-spinning Gap vs spinning Gap:
+		e.clear(); e.multiKit = true; e.heldGap = true; e.ownUsing = true; e.myHp = 12f; e.dist = 5f; e.yawTurnDeg = 2f;
+		assertTrue(SkillShaping.reward(e, 1f) > 0f, "Calm retreating Gap eating must be rewarded");
+		e.yawTurnDeg = 35f;
+		assertTrue(SkillShaping.reward(e, 1f) < 0f, "Spinning in circles while eating Gap must be punished");
+
+		// Pearl Escape + Pearl Chase vs Bad face-Pearl:
+		e.clear(); e.multiKit = true; e.pearlThrownNow = true; e.myHp = 11f; e.yawErrDeg = 160f; e.rayCenter = 0.6f; e.pitchDeg = -10f;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Pearl-Escape must be rewarded");
+		e.clear(); e.multiKit = true; e.pearlThrownNow = true; e.myHp = 18f; e.dist = 13f; e.yawErrDeg = 10f; e.rayCenter = 0.6f;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.50f, "Pearl-Chase must be rewarded");
+		e.clear(); e.multiKit = true; e.pearlThrownNow = true; e.myHp = 18f; e.dist = 3f; e.yawErrDeg = 5f; e.rayCenter = 0.5f;
+		assertTrue(SkillShaping.reward(e, 1f) <= -0.40f, "Point-blank face Pearl must be punished");
+
+		// Web trap opponent & Self-trap + Heal:
+		e.clear(); e.multiKit = true; e.webPlacedNow = true; e.webDistToOpp = 1.1f;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Web trapping opponent must be rewarded");
+		e.clear(); e.multiKit = true; e.webPlacedNow = true; e.webDistToOpp = 3.5f; e.myHp = 10f; e.dist = 3.5f; e.hotbarHeals = 2;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.40f, "Tactical self-web + heal window must be rewarded");
+
+		// Solid Block path-blocking + Inventory Refill (safe distance open, refill, close):
+		e.clear(); e.multiKit = true; e.blockPlacedNow = true; e.blockBetween = true; e.dist = 3.2f;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.35f, "Solid block blocking chase path must be rewarded");
+		e.clear(); e.multiKit = true; e.refilledNow = true; e.dist = 6.5f;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Safe-distance backpack refill must be rewarded");
+		e.clear(); e.multiKit = true; e.pressedInvClose = true; e.hotbarHeals = 2;
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.15f, "Closing inventory after refill must be rewarded");
+	}
+
+	@Test
+	void stage9SolidBlockAndNeuralBackpackPointer() {
+		SwordNet net = new SwordNet(149L);
+		Random rng = new Random(149L);
+		for (Param p : net.params.params()) {
+			if (p.name.equals("slot.ptrTac2.w")) for (int i = 0; i < p.w.length; i++) p.w[i] = (float) (rng.nextGaussian() * 0.3);
+		}
+		Obs o = randomObs(rng);
+		Arrays.fill(o.slots, 0f);
+		putSlot(o.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(o.slots, 4, ObsSpec.SF_BLOCK, 0.50f, 0f);
+		putSlot(o.slots, 5, ObsSpec.SF_OTHER, 0.50f, 0f);
+		// Put junk in backpack slot 10 (inv idx 9) and Heal Pot in backpack slot 14 (inv idx 13)!
+		putSlot(o.slots, 10, ObsSpec.SF_OTHER, 0.50f, 0f);
+		putSlot(o.slots, 14, ObsSpec.SF_POTION, 1.00f, 0f);
+		o.slots[14 * ObsSpec.SLOT_FEATS + ObsSpec.SF_EFF_HEAL] = 1.0f;
+
+		SwordNet.Workspace ws = net.newWorkspace();
+		net.forward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain,
+				new float[ObsMemory.HIST], new float[ObsMemory.SEEN], new float[ObsMemory.GRU_HIDDEN], null);
+		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
+		assertTrue(ws.step.logits[hbOff + 1 + 4] > SlotEncoder.MASK_LOGIT * 0.5f, "SF_BLOCK hotbar slot must be unmasked & selectable");
+		assertTrue(ws.step.logits[hbOff + 1 + 5] <= SlotEncoder.MASK_LOGIT * 0.5f, "SF_OTHER hotbar slot must stay hard-masked");
+		int bpSlot = net.slotEncoder.bestBackpackSlot(o.slots, ws.step.slotCache);
+		assertEquals(13, bpSlot, "Neural backpack pointer must select usable Heal Pot slot (inv idx 13) and skip SF_OTHER junk");
 	}
 
 	private static void putSlot(float[] slots, int idx, int cat, float tier, float selected) {

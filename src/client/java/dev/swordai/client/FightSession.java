@@ -82,7 +82,8 @@ final class FightSession implements AgentSession {
 		LocalPlayer me = mc.player;
 		if (me == null || mc.level == null) { stop("left the world"); return; }
 		OptionsGuard.hold(mc);
-		if (mc.screen != null && !(mc.screen instanceof ChatScreen)) { handBack(); return; }
+		if (mc.screen != null && !(mc.screen instanceof ChatScreen)
+				&& !(mc.screen instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen)) { handBack(); return; }
 		if (!me.isAlive() || me.isSpectator()) {
 			if (!deathCounted) { deaths++; deathCounted = true; finishRound("lost"); }
 			handBack(); return;
@@ -122,21 +123,27 @@ final class FightSession implements AgentSession {
 		lastOwnHurt = me.hurtTime; lastOppHurt = opponent.hurtTime;
 		if (tNow) { clock.hitTaken(); observer.body().updateExchange(false, false, true); }
 		clock.tick();
-		observer.fillActorOnly(obs, me, opponent, groundY, clock, motor, hasLastAction ? lastAction : null, ActionSpace.PHASE1_HEADS);
+		boolean invOpen = mc.screen instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen;
+		boolean canRefill = invOpen || (InventoryObs.countBackpackHeals(me) > 0 && InventoryObs.hasEmptyHotbarSlot(me));
+		int headMask = canRefill ? ActionSpace.ALL_HEADS : ActionSpace.PHASE1_HEADS;
+		observer.fillActorOnly(obs, me, opponent, groundY, clock, motor, hasLastAction ? lastAction : null, headMask);
 
 		memory.pushSeen(obs.vec);
 		net.forward(ws, ws.step, obs.peri, obs.fovea, obs.vec, obs.slots, obs.terrain, memory.hist, memory.seen, memory.hidden, memory.hidden);
-		net.samplePlay(ws, ws.step, ActionSpace.PHASE1_HEADS, rng, action);
+		net.samplePlay(ws, ws.step, headMask, rng, action);
 		memory.pushAction(action);
 
+		int bpSlot = invOpen ? net.slotEncoder.bestBackpackSlot(obs.slots, ws.step.slotCache) : -1;
+		AgentController.applyInventory(mc, action, bpSlot);
 		motor.step(ActionSpace.yawDegrees(action), ActionSpace.pitchDegrees(action));
 		turnYaw = motor.yawRate(); turnPitch = motor.pitchRate();
 		AgentController.apply(mc, action, turnYaw, turnPitch);
 		if (!rounds.open()) rounds.start(opponentName);
 		rounds.tick(me, opponent, observer.body(), action, dNow, tNow);
 		System.arraycopy(action, 0, lastAction, 0, ActionSpace.HEADS); hasLastAction = true;
-		clicked = action[ActionSpace.ATTACK] == 1;
-		usingItem = action[ActionSpace.USE_ITEM] == 1 && !clicked;
+		boolean screenOpen = mc.screen instanceof net.minecraft.client.gui.screens.inventory.InventoryScreen;
+		clicked = !screenOpen && action[ActionSpace.ATTACK] == 1;
+		usingItem = !screenOpen && action[ActionSpace.USE_ITEM] == 1 && !clicked;
 		oppWasBlockingOnSwing = clicked && opponent.isUsingItem() && InventoryObs.isAxe(me.getMainHandItem());
 		clickResolved = false; actedThisTick = true; ticks++;
 		observer.fillGeometry(facts, me, opponent);
@@ -169,7 +176,7 @@ final class FightSession implements AgentSession {
 	@Override
 	public void stop(String reason) {
 		if (stopped) return;
-		stopped = true; finishRound("open"); AgentController.release(mc);
+		stopped = true; finishRound("open"); AgentController.closeInventoryIfOpen(mc); AgentController.release(mc);
 		KeyedSkin.setTarget(null); KeyedSkin.setActive(false); KeyedSkin.setShowReal(false);
 		OptionsGuard.restore(mc); grabber.close();
 		SwordAi.LOGGER.info("Stopped ({}): fight vs {} ({} ticks, {}-{})", reason, opponentName, ticks, kills, deaths);
@@ -177,7 +184,7 @@ final class FightSession implements AgentSession {
 	}
 
 	private void resetEpisodeState() { memory.reset(); motor.reset(); clock.reset(); observer.resetEpisode(); hasLastAction = false; usingItem = false; }
-	private void handBack() { clicked = false; usingItem = false; if (!handedBack) { handedBack = true; AgentController.release(mc); } }
+	private void handBack() { clicked = false; usingItem = false; AgentController.closeInventoryIfOpen(mc); if (!handedBack) { handedBack = true; AgentController.release(mc); } }
 	private boolean spectating(UUID id) {
 		return mc.getConnection() != null && mc.getConnection().getPlayerInfo(id) != null
 				&& mc.getConnection().getPlayerInfo(id).getGameMode() == GameType.SPECTATOR;

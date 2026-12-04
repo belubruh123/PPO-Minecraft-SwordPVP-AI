@@ -210,10 +210,17 @@ public final class ArenaServer {
 			if (s.activeKit == EpisodePlan.KitMode.POT_PVP) {
 				if (plan.startSubSkill == 1) {
 					int hpSlot = InventoryObs.findHealPotSlot(agent);
-					if (hpSlot >= 0) { agent.getInventory().setSelectedSlot(hpSlot); agent.setHealth(7f + s.rng.nextInt(5)); minD = 4f; maxD = 7f; }
-				} else {
+					if (hpSlot >= 0) { agent.getInventory().setSelectedSlot(hpSlot); agent.setHealth(7f + s.rng.nextInt(6)); minD = 4f; maxD = 7f; }
+				} else if (plan.startSubSkill == 2) {
 					int bSlot = s.rng.nextBoolean() ? InventoryObs.findSpeedPotSlot(agent) : InventoryObs.findStrengthPotSlot(agent);
 					if (bSlot >= 0) { agent.getInventory().setSelectedSlot(bSlot); minD = 11f; maxD = 15f; }
+				} else {
+					// Refill sub-skill: clear hotbar Heal Pots while keeping 8 in backpack so agent practices retreat + E refill!
+					for (int i = 0; i < dev.swordai.core.rl.ObsSpec.HOTBAR_SLOTS; i++) {
+						if (InventoryObs.isHealPot(agent.getInventory().getItem(i))) agent.getInventory().setItem(i, ItemStack.EMPTY);
+					}
+					agent.setHealth(10f + s.rng.nextInt(5));
+					minD = 6f; maxD = 10f;
 				}
 			} else if (s.activeKit == EpisodePlan.KitMode.SMP_FULL) {
 				if (plan.startSubSkill == 1) {
@@ -233,10 +240,27 @@ public final class ArenaServer {
 					}
 				} else if (plan.startSubSkill == 3) {
 					int gp = InventoryObs.findGapOnlySlot(agent);
-					if (gp >= 0) { agent.getInventory().setSelectedSlot(gp); agent.setHealth(8f + s.rng.nextInt(4)); minD = 6f; maxD = 10f; }
+					if (gp >= 0) { agent.getInventory().setSelectedSlot(gp); agent.setHealth(8f + s.rng.nextInt(5)); minD = 6f; maxD = 10f; }
+				} else if (plan.startSubSkill == 4) {
+					boolean web = s.rng.nextBoolean();
+					int util = InventoryObs.findHotbarSlot(agent, web ? dev.swordai.core.rl.ObsSpec.SF_WEB : dev.swordai.core.rl.ObsSpec.SF_PEARL);
+					if (util >= 0) {
+						agent.getInventory().setSelectedSlot(util);
+						agent.setHealth(web ? (9f + s.rng.nextInt(6)) : (7f + s.rng.nextInt(5)));
+						minD = web ? 2.5f : 4f; maxD = web ? 4.5f : 7f;
+					}
 				} else {
-					int util = InventoryObs.findHotbarSlot(agent, s.rng.nextBoolean() ? dev.swordai.core.rl.ObsSpec.SF_PEARL : dev.swordai.core.rl.ObsSpec.SF_WEB);
-					if (util >= 0) { agent.getInventory().setSelectedSlot(util); agent.setHealth(7f + s.rng.nextInt(4)); minD = 4f; maxD = 7f; }
+					boolean blockSub = s.rng.nextBoolean();
+					int slot = InventoryObs.findHotbarSlot(agent, blockSub ? dev.swordai.core.rl.ObsSpec.SF_BLOCK : dev.swordai.core.rl.ObsSpec.SF_PEARL);
+					if (slot >= 0) {
+						agent.getInventory().setSelectedSlot(slot);
+						if (blockSub) {
+							agent.setHealth(9f + s.rng.nextInt(5)); minD = 2.8f; maxD = 5.0f;
+						} else {
+							// Pearl-Chase sub-skill: healthy agent vs distant opponent (11-16b)!
+							agent.setHealth(18f + s.rng.nextInt(3)); minD = 11f; maxD = 16f;
+						}
+					}
 				}
 			}
 		}
@@ -386,10 +410,17 @@ public final class ArenaServer {
 		if (kit == EpisodePlan.KitMode.POT_PVP) {
 			protArmor = true;
 			inv.setItem(swordSlot, sword);
+			boolean lowHotbar = randomSlots && r.nextFloat() < 0.25f;
 			inv.setItem(slots[1], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
-			inv.setItem(slots[2], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
-			inv.setItem(slots[3], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
-			inv.setItem(slots[4], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			if (!lowHotbar) {
+				inv.setItem(slots[2], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+				inv.setItem(slots[3], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+				inv.setItem(slots[4], PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			}
+			// 8 spare Splash Instant Health II potions in backpack (slots 9..16) for real Pot-PvP E-inventory refilling!
+			for (int bp = 9; bp < 17; bp++) {
+				inv.setItem(bp, PotionContents.createItemStack(Items.SPLASH_POTION, Potions.STRONG_HEALING));
+			}
 			Item spdForm = r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION;
 			Item strForm = r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION;
 			inv.setItem(slots[5], PotionContents.createItemStack(spdForm, Potions.STRONG_SWIFTNESS));
@@ -401,7 +432,8 @@ public final class ArenaServer {
 			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.95f) ? swordSlot : slots[1 + r.nextInt(6)]);
 		} else if (kit == EpisodePlan.KitMode.SMP_FULL) {
 			protArmor = true;
-			// True SMP kit: randomized weapon tiers (Iron/Diamond/Netherite + 35% Fire Aspect I), NO Instant Health crutch!
+			// True SMP kit: randomized weapon tiers (Iron/Diamond/Netherite + 35% Fire Aspect I), NO Instant Health crutch,
+			// full 9-slot arsenal including Cobwebs AND Solid Building Blocks (Cobblestone) + backpack reserve Totem/Gaps!
 			float tierRoll = randomSlots ? r.nextFloat() : 0.5f;
 			Item swItem = tierRoll < 0.15f ? Items.IRON_SWORD : (tierRoll > 0.70f ? Items.NETHERITE_SWORD : Items.DIAMOND_SWORD);
 			Item axItem = tierRoll < 0.15f ? Items.IRON_AXE : (tierRoll > 0.70f ? Items.NETHERITE_AXE : Items.DIAMOND_AXE);
@@ -415,17 +447,17 @@ public final class ArenaServer {
 			inv.setItem(slots[4], PotionContents.createItemStack(r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION, Potions.STRONG_STRENGTH));
 			inv.setItem(slots[5], PotionContents.createItemStack(r.nextBoolean() ? Items.SPLASH_POTION : Items.POTION, Potions.FIRE_RESISTANCE));
 			inv.setItem(slots[6], new ItemStack(Items.ENDER_PEARL, 3));
-			inv.setItem(slots[7], activeNaturalRegen && r.nextFloat() < 0.40f
-					? new ItemStack(Items.COOKED_BEEF, 8)
-					: new ItemStack(Items.COBWEB, 3));
+			inv.setItem(slots[7], new ItemStack(Items.COBWEB, 3));
+			inv.setItem(slots[8], new ItemStack(Items.COBBLESTONE, 16));
+			// Backpack reserve for E-inventory refilling (spare Gaps + Totem)
+			inv.setItem(9, new ItemStack(Items.GOLDEN_APPLE, 4));
+			inv.setItem(10, new ItemStack(Items.TOTEM_OF_UNDYING));
 			ItemStack shield = kitItem(Items.SHIELD);
 			ItemStack totem = new ItemStack(Items.TOTEM_OF_UNDYING);
 			if (!randomSlots || r.nextFloat() < 0.85f) {
 				p.setItemInHand(InteractionHand.OFF_HAND, shield);
-				inv.setItem(slots[8], totem);
 			} else {
 				p.setItemInHand(InteractionHand.OFF_HAND, totem);
-				inv.setItem(slots[8], shield);
 			}
 			// Start on Sword 95% of rounds so EVERY item switch must be initiated from Sword!
 			inv.setSelectedSlot((!randomSlots || r.nextFloat() < 0.95f) ? swordSlot : slots[1 + r.nextInt(8)]);

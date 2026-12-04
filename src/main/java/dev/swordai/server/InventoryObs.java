@@ -37,6 +37,10 @@ public final class InventoryObs {
 	public static boolean isPearl(ItemStack s) { return !s.isEmpty() && s.is(Items.ENDER_PEARL); }
 	public static boolean isWeb(ItemStack s) { return !s.isEmpty() && s.is(Items.COBWEB); }
 	public static boolean isTotem(ItemStack s) { return !s.isEmpty() && s.is(Items.TOTEM_OF_UNDYING); }
+	public static boolean isBlock(ItemStack s) {
+		return !s.isEmpty() && !isWeb(s) && s.getItem() instanceof BlockItem bi
+				&& bi.getBlock().defaultBlockState().blocksMotion();
+	}
 
 	/** Encodes potion functional class into SF_TIER (legacy scalar alongside full Stage 8 multi-hot effect channels SF_IS_SPLASH..SF_EFF_DEBUFF). */
 	public static float potionKindTier(ItemStack s) {
@@ -137,6 +141,46 @@ public final class InventoryObs {
 		return c;
 	}
 
+	public static int countBlocks(Player p) {
+		Inventory inv = p.getInventory();
+		int c = 0;
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isBlock(inv.getItem(i))) c += inv.getItem(i).getCount();
+		return c;
+	}
+
+	public static int countHotbarHeals(Player p) {
+		Inventory inv = p.getInventory();
+		int c = 0;
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) {
+			ItemStack s = inv.getItem(i);
+			if (isHealPot(s) || isGap(s)) c += s.getCount();
+		}
+		return c;
+	}
+
+	public static int countBackpackHeals(Player p) {
+		Inventory inv = p.getInventory();
+		int c = 0;
+		for (int i = 9; i < 36; i++) {
+			ItemStack s = inv.getItem(i);
+			if (isHealPot(s) || isGap(s)) c += s.getCount();
+		}
+		return c;
+	}
+
+	public static boolean hasEmptyHotbarSlot(Player p) {
+		Inventory inv = p.getInventory();
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (inv.getItem(i).isEmpty()) return true;
+		return false;
+	}
+
+	public static boolean isInWeb(Player p) {
+		Level lvl = p.level();
+		if (lvl == null) return false;
+		BlockPos bp = p.blockPosition();
+		return lvl.getBlockState(bp).is(Blocks.COBWEB) || lvl.getBlockState(bp.above()).is(Blocks.COBWEB);
+	}
+
 	public static int findGapOnlySlot(Player p) {
 		Inventory inv = p.getInventory();
 		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isGap(inv.getItem(i))) return i;
@@ -226,6 +270,7 @@ public final class InventoryObs {
 		if (food != null) {
 			out[off + ObsSpec.SF_FOOD_VALUE] = Math.min(1f, food.nutrition() / 8f);
 		}
+		if (isBlock(s)) out[off + ObsSpec.SF_BLOCK] = 1f;
 	}
 
 	public static int categoryOf(ItemStack s) {
@@ -238,6 +283,7 @@ public final class InventoryObs {
 		if (s.is(Items.ENDER_PEARL)) return ObsSpec.SF_PEARL;
 		if (s.is(Items.COBWEB)) return ObsSpec.SF_WEB;
 		if (s.is(Items.TOTEM_OF_UNDYING)) return ObsSpec.SF_TOTEM;
+		if (isBlock(s)) return ObsSpec.SF_BLOCK;
 		if (s.is(Items.EXPERIENCE_BOTTLE) || s.is(ItemTags.HEAD_ARMOR) || s.is(ItemTags.CHEST_ARMOR)
 				|| s.is(ItemTags.LEG_ARMOR) || s.is(ItemTags.FOOT_ARMOR)) return ObsSpec.SF_ARMOR_XP;
 		return ObsSpec.SF_OTHER;
@@ -357,6 +403,7 @@ public final class InventoryObs {
 			case ObsSpec.SF_PEARL -> "pl";
 			case ObsSpec.SF_WEB -> "wb";
 			case ObsSpec.SF_TOTEM -> "tt";
+			case ObsSpec.SF_BLOCK -> "bk";
 			default -> "--";
 		};
 	}

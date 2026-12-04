@@ -68,10 +68,10 @@ final class SwordFiles {
 	static int readLeagueStage() {
 		Path f = leagueStageFile();
 		if (Files.exists(f)) {
-			try { return Math.max(2, Math.min(8, Integer.parseInt(Files.readString(f, StandardCharsets.UTF_8).strip()))); }
+			try { return Math.max(2, Math.min(9, Integer.parseInt(Files.readString(f, StandardCharsets.UTF_8).strip()))); }
 			catch (IOException | NumberFormatException ignored) {}
 		}
-		return 8;
+		return 9;
 	}
 
 	static Config loadConfig() {

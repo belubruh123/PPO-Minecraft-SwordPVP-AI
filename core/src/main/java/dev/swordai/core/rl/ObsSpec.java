@@ -18,8 +18,11 @@ public final class ObsSpec {
 	// Stage 8 compositional functional item/potion/food physics (directly from vanilla tooltip/DataComponents — zero hardcoded IDs!)
 	public static final int SF_IS_SPLASH = 16, SF_EFF_HEAL = 17, SF_EFF_SPEED = 18, SF_EFF_STRENGTH = 19;
 	public static final int SF_EFF_FIRE_RES = 20, SF_EFF_REGEN_RES = 21, SF_EFF_DEBUFF = 22, SF_FOOD_VALUE = 23;
+	// Stage 9 universal placeable solid building blocks (Cobblestone, Planks, Obsidian, Wool, etc. — excludes Cobweb & junk SF_OTHER)
+	public static final int SF_BLOCK = 24;
 	public static final int LEGACY_SLOT_FEATS = 16;
-	public static final int SLOT_FEATS = 24;
+	public static final int STAGE8_SLOT_FEATS = 24;
+	public static final int SLOT_FEATS = 25;
 	public static final int SLOTS_SIZE = TOTAL_SLOTS * SLOT_FEATS;
 
 	// Egocentric yaw-aligned 5x5 local terrain heightmap + hazard scan (Rudin et al. CoRL 2022 / ANYmal height-scan):

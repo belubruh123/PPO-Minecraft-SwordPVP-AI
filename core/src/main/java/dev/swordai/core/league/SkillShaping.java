@@ -1,0 +1,217 @@
+package dev.swordai.core.league;
+
+/**
+ * OpenAI Five / DeepMind Capture-the-Flag style annealed dense skill-acquisition shaping (training ONLY,
+ * zero play-time rules, exact {@code 0.0f} on Pure Sword rounds).
+ *
+ * <p>Guides multi-step Minecraft SMP & Pot-PvP techniques (Axe shield-break, foot-aimed Splash Heal at 5-7 hearts,
+ * Speed/Strength/FireRes buff discrimination without panic-Strength, calm non-spinning Golden Apples,
+ * Pearl escape & Pearl chase, Cobweb opponent-trap & self-trap+heal, Solid Block path-blocking,
+ * and retreat-first Backpack Refill via E), then smoothly anneals down so pure win/loss strategy dominates.
+ */
+public final class SkillShaping {
+	private SkillShaping() {}
+
+	/** Anneals shaping smoothly from 1.0 (first ~700 Stage-9 updates / ~12 h) down to 0.35 by ~1400 updates (~24 h). */
+	public static float scale(long criticAdamSteps) {
+		long updates = criticAdamSteps / 64L;
+		if (updates <= 700L) return 1.0f;
+		if (updates >= 1400L) return 0.35f;
+		float t = (updates - 700L) / 700f;
+		return 1.0f - 0.65f * t;
+	}
+
+	/** Per-tick ground-truth combat & item transition snapshot (training-only). */
+	public static final class Events {
+		public boolean multiKit;
+		public boolean oppShieldUp;
+		public boolean oppInWeb;
+		public boolean ownInWeb;
+		public boolean ownOnFire;
+		public boolean ownUsing;
+		public boolean invOpen;
+		public boolean pressedInvOpen;
+		public boolean pressedInvClose;
+
+		public boolean heldSword, heldAxe, heldGap, heldHealPot, heldSpeedPot, heldStrengthPot, heldFireResPot, heldSplashPot, heldPearl, heldWeb, heldBlock;
+		public boolean offhandSteakEat;
+
+		public boolean axeBrokeNow;
+		public boolean gapDoneNow;
+		public boolean healPotUsedNow;
+		public boolean speedPotUsedNow;
+		public boolean strengthPotUsedNow;
+		public boolean fireResPotUsedNow;
+		public boolean gainedSpeedNow;
+		public boolean gainedStrengthNow;
+		public boolean gainedFireResNow;
+		public boolean pearlThrownNow;
+		public boolean webPlacedNow;
+		public boolean blockPlacedNow;
+		public boolean refilledNow;
+
+		public float myHp;           // health + absorption (0..24)
+		public float prevMyHp;
+		public float oppHp;
+		public float dist;
+		public float prevDist;
+		public float yawErrDeg;      // signed angle to opponent (-180..180)
+		public float pitchDeg;       // own pitch (-90..+90; +90 = straight down)
+		public float prevPitchDeg;
+		public float yawTurnDeg;     // abs yaw turn this tick
+		public float rayCenter;      // 0..1 (/32 blocks)
+		public float ownSpeed, ownStrength, ownFireRes;
+		public float prevOwnSpeed, prevOwnStrength, prevOwnFireRes;
+		public float hunger;         // 0..1
+		public float webDistToOpp;   // meters from placed web to opp (99 if none)
+		public boolean blockBetween; // placed solid block between self and pursuing opp
+		public int hotbarHeals;      // count of Heal Pots + Gaps in hotbar
+		public int backpackHeals;    // count of Heal Pots + Gaps in backpack
+
+		public void clear() {
+			multiKit = oppShieldUp = oppInWeb = ownInWeb = ownOnFire = ownUsing = invOpen = pressedInvOpen = pressedInvClose = false;
+			heldSword = heldAxe = heldGap = heldHealPot = heldSpeedPot = heldStrengthPot = heldFireResPot = heldSplashPot = heldPearl = heldWeb = heldBlock = false;
+			offhandSteakEat = false;
+			axeBrokeNow = gapDoneNow = healPotUsedNow = speedPotUsedNow = strengthPotUsedNow = fireResPotUsedNow = false;
+			gainedSpeedNow = gainedStrengthNow = gainedFireResNow = pearlThrownNow = webPlacedNow = blockPlacedNow = refilledNow = false;
+			myHp = prevMyHp = oppHp = 20f;
+			dist = prevDist = 4f;
+			yawErrDeg = pitchDeg = prevPitchDeg = yawTurnDeg = 0f;
+			rayCenter = 1f;
+			ownSpeed = ownStrength = ownFireRes = prevOwnSpeed = prevOwnStrength = prevOwnFireRes = 0f;
+			hunger = 1f;
+			webDistToOpp = 99f;
+			blockBetween = false;
+			hotbarHeals = backpackHeals = 0;
+		}
+	}
+
+	/** Computes dense skill-acquisition shaping reward for one training tick (strictly 0 on Pure Sword!). */
+	public static float reward(Events e, float scale) {
+		if (!e.multiKit || scale <= 0f) return 0f;
+		float r = 0f;
+		float absYawErr = Math.abs(e.yawErrDeg);
+
+		// 1. Offhand Steak anti-bug: punish eating offhand Steak mid-melee or while not hungry
+		if (e.offhandSteakEat && (e.hunger >= 0.70f || e.dist < 4.5f)) {
+			r -= 0.10f;
+		}
+
+		// 2. Axe Shield-Break: break opponent's Shield cleanly, then snap back to Sword
+		if (e.axeBrokeNow) {
+			r += 0.50f;
+		} else if (e.heldAxe) {
+			if (e.oppShieldUp && e.dist <= 4.5f) r += 0.04f;
+			else if (!e.oppShieldUp && e.dist <= 4.5f) r -= 0.025f;
+		}
+
+		// 3. Splash Heal II: heal at 5-7 hearts (<=14.5 HP) staring straight down at feet (>=58 deg), NEVER throw far away!
+		if (e.healPotUsedNow) {
+			boolean goodHp = e.prevMyHp <= 14.5f;
+			boolean goodPitch = e.pitchDeg >= 58f;
+			boolean actuallyHealed = (e.myHp - e.prevMyHp) >= 2.0f;
+			if (goodHp && goodPitch) {
+				r += actuallyHealed ? 0.60f : 0.45f;
+			} else if (!goodPitch) {
+				r -= 0.40f; // threw splash heal far away / into opponent!
+			} else if (e.prevMyHp > 16.5f) {
+				r -= 0.25f; // wasted heal pot at high HP
+			}
+		} else if (e.heldHealPot && e.heldSplashPot && e.myHp <= 14.5f) {
+			// Pre-aim shaping: look straight down at feet BEFORE splashing!
+			if (e.pitchDeg >= 58f) r += 0.025f;
+			else if (e.pitchDeg > e.prevPitchDeg + 3f) r += 0.015f;
+		}
+
+		// 4. Adaptive Buff Potions (Speed II / Strength II / Fire Res): buff when unbuffed, NEVER panic-splash Strength when low HP!
+		if (e.gainedSpeedNow && e.prevOwnSpeed < 0.05f) r += 0.40f;
+		if (e.gainedStrengthNow && e.prevOwnStrength < 0.05f) r += 0.40f;
+		if (e.gainedFireResNow && e.prevOwnFireRes < 0.05f) r += (e.ownOnFire ? 0.55f : 0.35f);
+		if (e.speedPotUsedNow) {
+			if (e.prevOwnSpeed >= 0.15f) r -= 0.35f; // wasted duplicate speed
+			else if (e.myHp <= 10.0f && e.dist < 5.0f) r -= 0.45f; // panic-splashed speed to heal!
+			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.25f; // splashed far away
+		}
+		if (e.strengthPotUsedNow) {
+			if (e.prevOwnStrength >= 0.15f) r -= 0.35f; // wasted duplicate strength
+			else if (e.myHp <= 10.0f && e.dist < 5.0f) r -= 0.50f; // panic-splashed strength to heal!
+			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.25f;
+		}
+		if (e.fireResPotUsedNow) {
+			if (e.prevOwnFireRes >= 0.15f) r -= 0.35f;
+			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.25f;
+		}
+
+		// 5. Golden Apple: eat cleanly at <=14.5 HP while backing/retreating, NEVER spinning in circles!
+		if (e.gapDoneNow) {
+			r += (e.prevMyHp <= 15.0f || e.dist >= 4.5f) ? 0.55f : 0.20f;
+		} else if (e.heldGap && e.ownUsing) {
+			if (e.yawTurnDeg >= 18f) {
+				r -= 0.03f; // kills spinning in circles while eating gapple!
+			} else if (e.myHp <= 15.0f && (e.dist >= 4.0f || e.dist > e.prevDist + 0.03f)) {
+				r += 0.018f;
+			}
+		}
+
+		// 6. Ender Pearl: BOTH Pearl-Escape (low HP, facing away into open space) AND Pearl-Chase (healthy, enemy far >= 9.5b)!
+		if (e.pearlThrownNow) {
+			boolean openAhead = e.rayCenter >= 0.24f;
+			if (e.myHp <= 13.5f && absYawErr >= 95f && openAhead && e.pitchDeg >= -40f && e.pitchDeg <= 30f) {
+				r += 0.60f; // clean Pearl-Escape!
+			} else if (e.myHp >= 13.0f && e.dist >= 9.5f && absYawErr <= 30f && e.rayCenter >= 0.28f) {
+				r += 0.55f; // clean Pearl-Chase!
+			} else {
+				r -= 0.45f; // bad Pearl (into close opponent face or point-blank wall)!
+			}
+		}
+
+		// 7. Cobweb: BOTH Trap-Opponent (web on opponent) AND Self-Trap + Heal (low HP while pursued with heal available)!
+		if (e.webPlacedNow) {
+			if (e.webDistToOpp <= 2.2f || e.oppInWeb) {
+				r += 0.60f; // trapped opponent cleanly!
+			} else if (e.myHp <= 12.5f && e.dist <= 4.8f && e.hotbarHeals > 0) {
+				r += 0.48f; // tactical self-trap / cut-off web to buy heal window!
+			} else {
+				r -= 0.14f; // wasted web nowhere near combat
+			}
+		}
+
+		// 8. Solid Building Blocks: place block between self & pursuing opponent to block path / create escape!
+		if (e.blockPlacedNow) {
+			if (e.blockBetween && e.dist >= 1.5f && e.dist <= 5.5f) {
+				r += 0.42f; // blocked opponent's chase path!
+			} else if (e.myHp <= 14.0f && e.dist <= 5.0f) {
+				r += 0.18f; // defensive terrain block while retreating
+			} else if (e.dist > 7.0f && e.myHp > 15.0f) {
+				r -= 0.08f; // random block spam out of combat
+			}
+		}
+
+		// 9. Inventory Refill (E): retreat first when hotbar heals empty & backpack has heals, refill, close!
+		if (e.refilledNow) {
+			r += (e.dist >= 4.5f || absYawErr >= 95f) ? 0.60f : 0.25f;
+		}
+		if (e.hotbarHeals == 0 && e.backpackHeals > 0 && !e.invOpen) {
+			if (e.dist > e.prevDist + 0.06f && (absYawErr >= 90f || e.dist >= 5.0f)) {
+				r += 0.015f; // run away to create safe refill window!
+			}
+		}
+		if (e.pressedInvOpen) {
+			if (e.hotbarHeals >= 2 || e.backpackHeals == 0) {
+				r -= 0.25f; // don't open inventory when hotbar still has heals or backpack is empty
+			} else if (e.dist < 3.8f && absYawErr < 95f) {
+				r -= 0.25f; // don't open inventory right in an opponent's face!
+			} else if (e.hotbarHeals == 0 && e.backpackHeals > 0 && e.dist >= 4.5f) {
+				r += 0.15f; // smart safe-distance inventory open to refill!
+			}
+		}
+		if (e.pressedInvClose && e.hotbarHeals > 0) {
+			r += 0.20f; // closed inventory cleanly after refilling!
+		}
+		if (e.invOpen && (e.backpackHeals == 0 || e.hotbarHeals >= 3 || e.dist < 3.5f)) {
+			r -= 0.08f; // don't linger in open inventory once refilled or opponent closes in!
+		}
+
+		return Math.max(-0.8f, Math.min(0.8f, r)) * scale;
+	}
+}

@@ -151,18 +151,20 @@ final class Arena {
 		placedWebs.add(pos.immutable());
 	}
 
-	/** Removes all cobwebs placed inside the arena during the previous round (both tracked and client-placed). */
+	/** Removes all cobwebs and player-placed building blocks (Cobblestone) inside the arena between rounds. */
 	void clearWebs() {
 		BlockState air = Blocks.AIR.defaultBlockState();
 		for (BlockPos p : placedWebs) {
-			if (level.getBlockState(p).is(Blocks.COBWEB)) set(p, air);
+			BlockState st = level.getBlockState(p);
+			if (st.is(Blocks.COBWEB) || st.is(Blocks.COBBLESTONE)) set(p, air);
 		}
 		placedWebs.clear();
 		BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
 		for (int dx = -radius; dx <= radius; dx++) {
 			for (int dz = -radius; dz <= radius; dz++) {
-				for (int dy = -1; dy <= 4; dy++) {
-					if (level.getBlockState(pos.set(blockX + dx, floorY + dy, blockZ + dz)).is(Blocks.COBWEB)) {
+				for (int dy = -1; dy <= 5; dy++) {
+					BlockState st = level.getBlockState(pos.set(blockX + dx, floorY + dy, blockZ + dz));
+					if (st.is(Blocks.COBWEB) || st.is(Blocks.COBBLESTONE)) {
 						set(pos, air);
 					}
 				}
