@@ -21,6 +21,8 @@ public final class LeaguePpo {
 	public static final float MOE_BALANCE_COEF = 0.01f;
 	/** CAPS temporal smoothness coefficients (Mysore et al., ICRA 2021) — eliminates 20Hz shield-flick without crushing deliberate tactical hotbar switches. */
 	public static final float CAPS_USE_COEF = 0.08f, CAPS_HOTBAR_COEF = 0.005f, CAPS_CAM_COEF = 0.001f;
+	/** Reverse-KL (uniform cross-entropy) anti-collapse regularizer on multi-kit HOTBAR_SLOT & INVENTORY: unlike Shannon entropy (p*log p -> 0), d/dz = coef*(p - 1/K) NEVER vanishes when p -> 0! */
+	public static final float HOTBAR_REV_KL = 0.04f, INV_REV_KL = 0.02f;
 	private static final float[] YAW_NORM = normBins(ActionSpace.YAW_BINS);
 	private static final float[] PITCH_NORM = normBins(ActionSpace.PITCH_BINS);
 	// Precision heads (YAW/PITCH/invalid ATTACK) keep low entropy; Target-Item HOTBAR_SLOT balances clean exploration with CAPS stability.
@@ -148,6 +150,16 @@ public final class LeaguePpo {
 				polGrad -= UPGO_COEF * Math.min(ratio, 1.0f) * (upgo * invStd);
 			}
 			Policy.gradient(hm, r.action[t], pCur, w.headEnt, polGrad, w.stepEnt, w.chunkLogitsGrad[k]);
+			if (!pureSwordKit) {
+				if (ActionSpace.unlocked(hm, ActionSpace.HOTBAR_SLOT)) {
+					addHotbarReverseKlGrad(sc.slotCache, pCur, HOTBAR_REV_KL, w.chunkLogitsGrad[k]);
+				}
+				if (ActionSpace.unlocked(hm, ActionSpace.INVENTORY)) {
+					int iOff = ActionSpace.OFFSETS[ActionSpace.INVENTORY];
+					w.chunkLogitsGrad[k][iOff] += INV_REV_KL * (pCur[iOff] - 0.5f);
+					w.chunkLogitsGrad[k][iOff + 1] += INV_REV_KL * (pCur[iOff + 1] - 0.5f);
+				}
+			}
 
 			if (cachedPrior != null) {
 				// Context-gated AlphaStar prior KL: keeps 52-0 Sword aim/melee razor-sharp whenever holding Sword
@@ -157,7 +169,7 @@ public final class LeaguePpo {
 				if (stepAhead) pm &= ~(1 << ActionSpace.JUMP);
 				if (nonSword) pm = 0;
 				if (pm != 0) {
-					float stepPriorW = (pureSwordKit && priorWeight < 0.10f) ? priorWeight * 5.0f : priorWeight;
+					float stepPriorW = (pureSwordKit && priorWeight < 0.10f) ? priorWeight * 10.0f : priorWeight;
 					w.sumPrior += Policy.kl(pm, cachedPrior[t], pCur);
 					Policy.addKlGradient(pm, cachedPrior[t], pCur, stepPriorW, w.chunkLogitsGrad[k]);
 				}
@@ -206,6 +218,19 @@ public final class LeaguePpo {
 			actor.backward(w.actorWs, w.caches[k], r.peri[t], r.fovea[t], r.vec[t], r.slots[t], r.terrain[t],
 					r.hist[t], r.seen[t], w.dHNext, w.dHPrev, w.moeGateGrad);
 			System.arraycopy(w.dHPrev, 0, w.dHNext, 0, ObsMemory.GRU_HIDDEN);
+		}
+	}
+
+	/** Exact gradient of Reverse-KL to Uniform over unmasked HOTBAR_SLOT choices: d/dz_i [-coef*(1/K)*sum log p_j] = coef*(p_i - 1/K). */
+	static void addHotbarReverseKlGrad(SlotEncoder.Cache sc, float[] pCur, float coef, float[] dLogits) {
+		int off = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
+		int active = sc.keepMasked ? 0 : 1;
+		for (int sl = 0; sl < ObsSpec.HOTBAR_SLOTS; sl++) if (!sc.masked[sl]) active++;
+		if (active < 2) return;
+		float invK = 1f / active;
+		if (!sc.keepMasked) dLogits[off] += coef * (pCur[off] - invK);
+		for (int sl = 0; sl < ObsSpec.HOTBAR_SLOTS; sl++) {
+			if (!sc.masked[sl]) dLogits[off + 1 + sl] += coef * (pCur[off + 1 + sl] - invK);
 		}
 	}
 

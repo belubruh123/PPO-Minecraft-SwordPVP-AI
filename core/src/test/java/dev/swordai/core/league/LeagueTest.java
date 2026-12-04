@@ -1427,6 +1427,68 @@ final class LeagueTest {
 		assertEquals(13, bpSlot, "Neural backpack pointer must select usable Heal Pot slot (inv idx 13) and skip SF_OTHER junk");
 	}
 
+	@Test
+	void stage9v3HotbarReverseKlNeverVanishesAndSwitchCooldownPreventsFarming() {
+		// 1. Reverse-KL on HOTBAR_SLOT must match exact finite-difference of -coef*(1/K)*sum log p_j AND stay non-zero as p -> 0!
+		ParamSet ps = new ParamSet();
+		SlotEncoder se = new SlotEncoder(ps, "slot", 16, new Random(151L));
+		float[] slots = new float[ObsSpec.SLOTS_SIZE];
+		putSlot(slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(slots, 2, ObsSpec.SF_AXE, 0.85f, 0f);
+		putSlot(slots, 5, ObsSpec.SF_POTION, 1.0f, 0f);
+		SlotEncoder.Cache sc = se.newCache();
+		se.encodeSlots(slots, sc, se.newScratch());
+		int hbOff = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
+		float[] z = new float[ActionSpace.TOTAL_LOGITS];
+		Arrays.fill(z, SlotEncoder.MASK_LOGIT);
+		z[hbOff + 1 + 0] = 12.0f; // collapsed Sword!
+		z[hbOff + 1 + 2] = -6.0f; // dead Axe (p ~ 1e-8)!
+		z[hbOff + 1 + 5] = -6.0f; // dead Potion (p ~ 1e-8)!
+		float[] p = new float[ActionSpace.TOTAL_LOGITS], g = new float[ActionSpace.TOTAL_LOGITS];
+		dev.swordai.core.rl.Policy.allProbs(z, p);
+		float coef = LeaguePpo.HOTBAR_REV_KL;
+		LeaguePpo.addHotbarReverseKlGrad(sc, p, coef, g);
+		// Dead slots MUST receive a strong negative dL/dz (pushing logits UP!), NOT 0 like Shannon entropy!
+		assertTrue(g[hbOff + 1 + 2] < -0.01f, "Reverse-KL must rescue dead Axe slot even when p~1e-8: " + g[hbOff + 1 + 2]);
+		assertTrue(g[hbOff + 1 + 5] < -0.01f, "Reverse-KL must rescue dead Pot slot even when p~1e-8: " + g[hbOff + 1 + 5]);
+		assertEquals(0f, g[hbOff], 0f, "Masked keep slot must receive 0.0 gradient");
+		assertEquals(0f, g[hbOff + 1 + 1], 0f, "Masked empty slot must receive 0.0 gradient");
+		assertEquals(0f, g[hbOff + 1 + 0] + g[hbOff + 1 + 2] + g[hbOff + 1 + 5], 1e-6f, "Active Reverse-KL grads must sum to 0");
+
+		// Finite-diff check on non-extreme logits:
+		z[hbOff + 1 + 0] = 2.0f; z[hbOff + 1 + 2] = -0.5f; z[hbOff + 1 + 5] = 0.3f;
+		dev.swordai.core.rl.Policy.allProbs(z, p);
+		Arrays.fill(g, 0f);
+		LeaguePpo.addHotbarReverseKlGrad(sc, p, coef, g);
+		float eps = 1e-3f;
+		for (int sl : new int[]{0, 2, 5}) {
+			int idx = hbOff + 1 + sl;
+			float orig = z[idx];
+			z[idx] = orig + eps; double lp = revKlLoss(z, hbOff, coef);
+			z[idx] = orig - eps; double lm = revKlLoss(z, hbOff, coef);
+			z[idx] = orig;
+			assertEquals((lp - lm) / (2 * eps), g[idx], 1e-4, "Reverse-KL finite-diff mismatch on slot " + sl);
+		}
+
+		// 2. Context-matched switch shaping + 40-tick anti-oscillation cooldown + neutral-melee switch penalty!
+		SkillShaping.EpisodeBudget b = new SkillShaping.EpisodeBudget();
+		SkillShaping.Events ev = new SkillShaping.Events();
+		ev.clear(); ev.multiKit = true; ev.epTick = 10; ev.switchedSlot = true; ev.heldAxe = true; ev.oppShieldUp = true; ev.dist = 3.0f;
+		assertTrue(SkillShaping.reward(ev, 1f, b) >= 0.20f, "First switch to Axe vs Shield must be rewarded");
+		ev.epTick = 14; // oscillating back 4 ticks later -> cooldown blocks switch bonus!
+		assertTrue(SkillShaping.reward(ev, 1f, b) <= 0.05f, "Oscillating Axe switch within 40t cooldown must not re-claim bonus");
+		ev.clear(); ev.multiKit = true; ev.epTick = 20; ev.switchedSlot = true; ev.heldGap = true; ev.myHp = 20f; ev.dist = 3.0f;
+		assertTrue(SkillShaping.reward(ev, 1f, b) <= -0.05f, "Pointless neutral-melee switch to Gap at 20 HP must be penalized");
+		ev.clear(); ev.multiKit = true; ev.epTick = 25; ev.swungSwordIntoShield = true; ev.heldSword = true;
+		assertTrue(SkillShaping.reward(ev, 1f, b) <= -0.05f, "Swinging Sword into raised Shield must be penalized");
+	}
+
+	private static double revKlLoss(float[] z, int hbOff, float coef) {
+		float[] p = new float[ActionSpace.TOTAL_LOGITS];
+		dev.swordai.core.rl.Policy.allProbs(z, p);
+		return -coef / 3.0 * (Math.log(p[hbOff + 1 + 0]) + Math.log(p[hbOff + 1 + 2]) + Math.log(p[hbOff + 1 + 5]));
+	}
+
 	private static void putSlot(float[] slots, int idx, int cat, float tier, float selected) {
 		int off = idx * ObsSpec.SLOT_FEATS;
 		slots[off + ObsSpec.SF_PRESENT] = 1f;

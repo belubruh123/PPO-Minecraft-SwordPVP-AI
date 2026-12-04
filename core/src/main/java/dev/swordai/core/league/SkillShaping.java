@@ -13,7 +13,9 @@ public final class SkillShaping {
 	private SkillShaping() {}
 
 	/** Hard per-episode ceiling on cumulative POSITIVE shaping so winning the round (+1.0) ALWAYS dominates over item farming! */
-	public static final float MAX_EP_POS_SHAPING = 1.10f;
+	public static final float MAX_EP_POS_SHAPING = 1.60f;
+	/** Minimum ticks between rewarded switch-initiations for the same item category (prevents Sword<->Item oscillation farming). */
+	public static final int SWITCH_CD_TICKS = 40;
 
 	/** Anneals shaping smoothly from 1.0 (first ~700 Stage-9 updates / ~12 h) down to 0.35 by ~1400 updates (~24 h). */
 	public static float scale(long criticAdamSteps) {
@@ -24,17 +26,31 @@ public final class SkillShaping {
 		return 1.0f - 0.65f * t;
 	}
 
-	/** Per-episode budget tracker preventing multi-use item spamming from ever outweighing winning the round. */
+	/** Per-episode budget & per-category switch-cooldown tracker preventing any oscillation or item-spam farming. */
 	public static final class EpisodeBudget {
 		public int rewardedBlocks;
 		public int rewardedRefills;
 		public float posTotal;
+		/** Last epTick a switch-initiation bonus fired for each category (0=Axe,1=Heal,2=Spd,3=Str,4=FireRes,5=Gap,6=Pearl,7=Web,8=Block,9=SwordAfterBreak). */
+		public final int[] lastSwTick = new int[10];
 
-		public void reset() { rewardedBlocks = 0; rewardedRefills = 0; posTotal = 0f; }
+		public EpisodeBudget() { reset(); }
+
+		public void reset() {
+			rewardedBlocks = 0; rewardedRefills = 0; posTotal = 0f;
+			java.util.Arrays.fill(lastSwTick, -1000);
+		}
+
+		boolean claimSwitch(int cat, int epTick, int cd) {
+			if (epTick - lastSwTick[cat] < cd) return false;
+			lastSwTick[cat] = epTick;
+			return true;
+		}
 	}
 
 	/** Per-tick ground-truth combat & item transition snapshot (training-only). */
 	public static final class Events {
+		public int epTick;
 		public boolean multiKit;
 		public boolean oppShieldUp;
 		public boolean oppInWeb;
@@ -44,6 +60,10 @@ public final class SkillShaping {
 		public boolean invOpen;
 		public boolean pressedInvOpen;
 		public boolean pressedInvClose;
+		public boolean switchedSlot;
+		public boolean swungSwordIntoShield;
+		public boolean justBrokeShield;
+		public boolean pearlReady;
 
 		public boolean heldSword, heldAxe, heldGap, heldHealPot, heldSpeedPot, heldStrengthPot, heldFireResPot, heldSplashPot, heldPearl, heldWeb, heldBlock;
 		public boolean offhandSteakEat;
@@ -77,11 +97,14 @@ public final class SkillShaping {
 		public float hunger;         // 0..1
 		public float webDistToOpp;   // meters from placed web to opp (99 if none)
 		public boolean blockBetween; // placed solid block between self and pursuing opp
+		public int hotbarHealPots;   // count of Splash Heal II pots in hotbar
 		public int hotbarHeals;      // count of Heal Pots + Gaps in hotbar
 		public int backpackHeals;    // count of Heal Pots + Gaps in backpack
 
 		public void clear() {
+			epTick = 0;
 			multiKit = oppShieldUp = oppInWeb = ownInWeb = ownOnFire = ownUsing = invOpen = pressedInvOpen = pressedInvClose = false;
+			switchedSlot = swungSwordIntoShield = justBrokeShield = pearlReady = false;
 			heldSword = heldAxe = heldGap = heldHealPot = heldSpeedPot = heldStrengthPot = heldFireResPot = heldSplashPot = heldPearl = heldWeb = heldBlock = false;
 			offhandSteakEat = false;
 			axeBrokeNow = gapDoneNow = healPotUsedNow = speedPotUsedNow = strengthPotUsedNow = fireResPotUsedNow = false;
@@ -94,7 +117,7 @@ public final class SkillShaping {
 			hunger = 1f;
 			webDistToOpp = 99f;
 			blockBetween = false;
-			hotbarHeals = backpackHeals = 0;
+			hotbarHealPots = hotbarHeals = backpackHeals = 0;
 		}
 	}
 
@@ -108,6 +131,51 @@ public final class SkillShaping {
 		if (!e.multiKit || scale <= 0f) return 0f;
 		float r = 0f;
 		float absYawErr = Math.abs(e.yawErrDeg);
+
+		// 0. Context-matched Switch-Initiation Shaping (solves 1.9 cooldown-reset credit-assignment barrier so A(switch)>0 on tick t;
+		//    40-60t per-category cooldown prevents Sword<->Item oscillation farming, and pointless neutral-melee switches get -0.08!)
+		if (e.switchedSlot) {
+			boolean matched = false;
+			if (e.heldAxe && e.oppShieldUp && e.dist <= 4.5f) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(0, e.epTick, SWITCH_CD_TICKS)) r += 0.24f;
+			} else if (e.heldHealPot && e.myHp <= 14.5f) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(1, e.epTick, SWITCH_CD_TICKS)) r += 0.24f;
+			} else if (e.heldSpeedPot && e.ownSpeed < 0.05f && e.dist >= 5.5f && e.myHp > 11f) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(2, e.epTick, 60)) r += 0.22f;
+			} else if (e.heldStrengthPot && e.ownStrength < 0.05f && e.dist >= 5.5f && e.myHp > 11f) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(3, e.epTick, 60)) r += 0.22f;
+			} else if (e.heldFireResPot && e.ownFireRes < 0.05f && (e.ownOnFire || e.dist >= 7.0f)) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(4, e.epTick, 60)) r += 0.22f;
+			} else if (e.heldGap && e.myHp <= 14.5f && e.hotbarHealPots == 0) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(5, e.epTick, 50)) r += 0.22f;
+			} else if (e.heldPearl && e.pearlReady && ((e.myHp <= 12.5f && e.dist <= 7.0f) || (e.myHp >= 13.5f && e.dist >= 10.0f))) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(6, e.epTick, 50)) r += 0.20f;
+			} else if (e.heldWeb && !e.oppInWeb && e.dist <= 4.2f && (e.myHp <= 13.5f || e.oppShieldUp)) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(7, e.epTick, 50)) r += 0.20f;
+			} else if (e.heldBlock && e.myHp <= 14.0f && e.dist >= 1.8f && e.dist <= 5.0f && (budget == null || budget.rewardedBlocks < 2)) {
+				matched = true;
+				if (budget == null || budget.claimSwitch(8, e.epTick, 50)) r += 0.16f;
+			} else if (e.heldSword) {
+				matched = true;
+				if (e.justBrokeShield && (budget == null || budget.claimSwitch(9, e.epTick, SWITCH_CD_TICKS))) r += 0.15f;
+			}
+			if (!matched) {
+				r -= 0.08f; // pointless non-Sword switch during healthy neutral melee!
+			}
+		}
+
+		// Opportunity-cost nudges while stubbornly holding Sword despite glaring tactical triggers:
+		if (e.swungSwordIntoShield) r -= 0.08f; // don't mash Sword into a raised Shield — draw Axe!
+		if (e.heldSword && e.myHp <= 12.0f && e.hotbarHealPots > 0) r -= 0.015f; // heal instead of dying with unused Heal Pots!
+		else if (e.heldSword && e.myHp <= 11.5f && e.hotbarHealPots == 0 && e.hotbarHeals > 0 && e.dist >= 4.0f) r -= 0.012f;
 
 		// 1. Offhand Steak anti-bug: punish eating offhand Steak mid-melee or while not hungry
 		if (e.offhandSteakEat && (e.hunger >= 0.70f || e.dist < 4.5f)) {

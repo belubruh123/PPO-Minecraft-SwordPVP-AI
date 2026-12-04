@@ -82,6 +82,8 @@ final class LeagueSession implements AgentSession {
 	private boolean checkSideB, stopped, arenaRequested, resetPending, waitingPutBack, hasPrev, actedThisTick, clicked, usingItem, prevUseItem, clickResolved, humansBuiltWithIdm, phaseBAnnounced;
 	private boolean oppWasBlockingOnSwing, prevHeldHealPot, prevHeldSpeedPot, prevHeldStrengthPot, prevHeldFireResPot, prevHeldSplashPot;
 	private boolean prevHeldSword, prevHeldAxe, prevHeldGap, prevHeldPearl, prevHeldWeb, prevHeldBlock, prevOffhandSteakEat, prevPressedInvOpen, prevPressedInvClose, prevRefilledThisTick;
+	private boolean prevSwitchedSlot, prevSwungSwordIntoShield;
+	private int lastAxeBreakTick = -1000;
 	private final SkillShaping.Events shapeEv = new SkillShaping.Events();
 	private final SkillShaping.EpisodeBudget shapeBudget = new SkillShaping.EpisodeBudget();
 	private String checkOppName = "";
@@ -431,6 +433,7 @@ final class LeagueSession implements AgentSession {
 		float botCdNow = truth.botShieldCd();
 		boolean axeBrokeNow = botCdNow > prevBotShieldCd + 0.5f;
 		if (axeBrokeNow) {
+			lastAxeBreakTick = epTicks;
 			observer.body().noteOpponentShieldBroken();
 			if (purePolicy) { statAxeBreaks++; if (mode == Mode.CHECK) chkAxeBreaks[si]++; }
 		}
@@ -464,6 +467,7 @@ final class LeagueSession implements AgentSession {
 		float shapeR = 0f;
 		if (mode == Mode.TRAIN && stage >= 9 && isSmpKit() && hasPrev && activeSearch == null) {
 			shapeEv.clear();
+			shapeEv.epTick = epTicks;
 			shapeEv.multiKit = true;
 			shapeEv.oppShieldUp = truth.botShieldUp();
 			shapeEv.oppInWeb = InventoryObs.isInWeb(bot);
@@ -473,6 +477,11 @@ final class LeagueSession implements AgentSession {
 			shapeEv.invOpen = invOpen;
 			shapeEv.pressedInvOpen = prevPressedInvOpen;
 			shapeEv.pressedInvClose = prevPressedInvClose;
+			shapeEv.switchedSlot = prevSwitchedSlot;
+			shapeEv.swungSwordIntoShield = prevSwungSwordIntoShield;
+			shapeEv.justBrokeShield = (epTicks - lastAxeBreakTick) <= 10;
+			int prlSl = InventoryObs.findHotbarSlot(me, ObsSpec.SF_PEARL);
+			shapeEv.pearlReady = prlSl >= 0 && !me.getCooldowns().isOnCooldown(me.getInventory().getItem(prlSl));
 			shapeEv.heldSword = prevHeldSword;
 			shapeEv.heldAxe = prevHeldAxe;
 			shapeEv.heldGap = prevHeldGap;
@@ -517,6 +526,7 @@ final class LeagueSession implements AgentSession {
 			shapeEv.hunger = bNow.hunger;
 			shapeEv.webDistToOpp = webDistToOpp;
 			shapeEv.blockBetween = blockBetween;
+			shapeEv.hotbarHealPots = InventoryObs.countHotbarHealPots(me);
 			shapeEv.hotbarHeals = hotbarHealsNow;
 			shapeEv.backpackHeals = backpackHealsNow;
 			shapeR = SkillShaping.reward(shapeEv, SkillShaping.scale(learner.critic.params.adamSteps), shapeBudget);
@@ -529,6 +539,8 @@ final class LeagueSession implements AgentSession {
 		prevPressedInvOpen = false;
 		prevPressedInvClose = false;
 		prevRefilledThisTick = false;
+		prevSwitchedSlot = false;
+		prevSwungSwordIntoShield = false;
 
 		if (mode == Mode.CHECK) tickCheck(me, bot, truth, baseMask, dNow, tNow, koD, koT);
 		else if (activeSearch != null) tickSearch(me, truth, koD, koT);
@@ -585,7 +597,7 @@ final class LeagueSession implements AgentSession {
 	}
 
 	private boolean isStage8PhaseA() {
-		long limit = stage >= 9 ? 3840L : 7680L;
+		long limit = stage >= 9 ? 1280L : 7680L;
 		return mode == Mode.TRAIN && stage >= 8 && learner != null && learner.critic.params.adamSteps < limit;
 	}
 
@@ -720,7 +732,9 @@ final class LeagueSession implements AgentSession {
 		prevPressedInvOpen = !wasInvOpen && a[ActionSpace.INVENTORY] == 1;
 		prevPressedInvClose = wasInvOpen && a[ActionSpace.INVENTORY] == 1;
 		prevRefilledThisTick = AgentController.applyInventory(mc, a, bpSlot);
-		if (purePolicy && !wasInvOpen && wantSlot >= 1 && wantSlot <= ObsSpec.HOTBAR_SLOTS && wantSlot - 1 != me.getInventory().getSelectedSlot()) {
+		boolean didSwitch = !wasInvOpen && wantSlot >= 1 && wantSlot <= ObsSpec.HOTBAR_SLOTS && wantSlot - 1 != me.getInventory().getSelectedSlot();
+		prevSwitchedSlot = didSwitch;
+		if (purePolicy && didSwitch) {
 			statSlotSw++; if (mode == Mode.CHECK) chkSlotSw[si]++;
 			if (epTicks - lastSwapTick <= 3) {
 				statSwapPanic++; if (mode == Mode.CHECK) chkSwapPanic[si]++;
@@ -750,6 +764,7 @@ final class LeagueSession implements AgentSession {
 		prevHeldWeb = InventoryObs.isWeb(held);
 		prevHeldBlock = InventoryObs.isBlock(held);
 		prevOffhandSteakEat = usingItem && prevHeldSword && InventoryObs.isFood(me.getOffhandItem()) && !InventoryObs.isShield(me.getOffhandItem());
+		prevSwungSwordIntoShield = clicked && prevHeldSword && truth.botShieldUp() && facts.reachDist <= 4.5f;
 		if (purePolicy && isSmpKit()) {
 			if (usingItem && !prevUseItem) {
 				statUseFlips++; if (mode == Mode.CHECK) chkUseFlips[si]++;
@@ -926,6 +941,8 @@ final class LeagueSession implements AgentSession {
 		prevMyEffHp = 20f; prevDist = 4f; prevPitchDeg = prevPitchBeforeAct = prevYawTurnDeg = prevOwnSpeed = prevOwnStrength = prevOwnFireRes = 0f;
 		prevHeldHealPot = prevHeldSpeedPot = prevHeldStrengthPot = prevHeldFireResPot = prevHeldSplashPot = false;
 		prevHeldSword = prevHeldAxe = prevHeldGap = prevHeldPearl = prevHeldWeb = prevHeldBlock = prevOffhandSteakEat = prevPressedInvOpen = prevPressedInvClose = prevRefilledThisTick = false;
+		prevSwitchedSlot = prevSwungSwordIntoShield = false;
+		lastAxeBreakTick = -1000;
 		EpisodePlan plan;
 		if (mode == Mode.CHECK) {
 			CheckOpp opp = checkPool.get(checkPair % checkPool.size()); checkOppName = opp.name();

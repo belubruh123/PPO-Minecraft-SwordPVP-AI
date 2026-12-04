@@ -148,6 +148,16 @@ public final class InventoryObs {
 		return c;
 	}
 
+	public static int countHotbarHealPots(Player p) {
+		Inventory inv = p.getInventory();
+		int c = 0;
+		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) {
+			ItemStack s = inv.getItem(i);
+			if (isHealPot(s)) c += s.getCount();
+		}
+		return c;
+	}
+
 	public static int countHotbarHeals(Player p) {
 		Inventory inv = p.getInventory();
 		int c = 0;
