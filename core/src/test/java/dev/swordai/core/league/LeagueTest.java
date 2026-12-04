@@ -1359,13 +1359,13 @@ final class LeagueTest {
 		e.clear(); e.multiKit = false; e.axeBrokeNow = true; e.healPotUsedNow = true;
 		assertEquals(0f, SkillShaping.reward(e, 1f), 0f, "Pure Sword must receive exact 0.0f shaping");
 
-		// Foot-aimed Splash Heal at 6 hearts (+0.60) vs throwing far away (-0.40) vs panic-Strength (-0.50):
+		// Foot-aimed Splash Heal at 6 hearts vs throwing far away vs panic-Strength:
 		e.clear(); e.multiKit = true; e.healPotUsedNow = true; e.prevMyHp = 12f; e.myHp = 20f; e.pitchDeg = 72f;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Foot-aimed Splash Heal must be strongly rewarded");
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.25f, "Foot-aimed Splash Heal must be strongly rewarded");
 		e.clear(); e.multiKit = true; e.healPotUsedNow = true; e.prevMyHp = 12f; e.myHp = 12f; e.pitchDeg = 5f;
-		assertTrue(SkillShaping.reward(e, 1f) <= -0.35f, "Horizontal far-thrown Splash Heal must be punished");
+		assertTrue(SkillShaping.reward(e, 1f) <= -0.25f, "Horizontal far-thrown Splash Heal must be punished");
 		e.clear(); e.multiKit = true; e.strengthPotUsedNow = true; e.myHp = 8f; e.dist = 3f; e.prevOwnStrength = 0f;
-		assertTrue(SkillShaping.reward(e, 1f) <= -0.45f, "Panic-splashing Strength at low HP must be strongly punished");
+		assertTrue(SkillShaping.reward(e, 1f) <= -0.35f, "Panic-splashing Strength at low HP must be strongly punished");
 
 		// Non-spinning Gap vs spinning Gap:
 		e.clear(); e.multiKit = true; e.heldGap = true; e.ownUsing = true; e.myHp = 12f; e.dist = 5f; e.yawTurnDeg = 2f;
@@ -1375,25 +1375,29 @@ final class LeagueTest {
 
 		// Pearl Escape + Pearl Chase vs Bad face-Pearl:
 		e.clear(); e.multiKit = true; e.pearlThrownNow = true; e.myHp = 11f; e.yawErrDeg = 160f; e.rayCenter = 0.6f; e.pitchDeg = -10f;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Pearl-Escape must be rewarded");
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.25f, "Pearl-Escape must be rewarded");
 		e.clear(); e.multiKit = true; e.pearlThrownNow = true; e.myHp = 18f; e.dist = 13f; e.yawErrDeg = 10f; e.rayCenter = 0.6f;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.50f, "Pearl-Chase must be rewarded");
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.20f, "Pearl-Chase must be rewarded");
 		e.clear(); e.multiKit = true; e.pearlThrownNow = true; e.myHp = 18f; e.dist = 3f; e.yawErrDeg = 5f; e.rayCenter = 0.5f;
-		assertTrue(SkillShaping.reward(e, 1f) <= -0.40f, "Point-blank face Pearl must be punished");
+		assertTrue(SkillShaping.reward(e, 1f) <= -0.25f, "Point-blank face Pearl must be punished");
 
 		// Web trap opponent & Self-trap + Heal:
 		e.clear(); e.multiKit = true; e.webPlacedNow = true; e.webDistToOpp = 1.1f;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Web trapping opponent must be rewarded");
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.25f, "Web trapping opponent must be rewarded");
 		e.clear(); e.multiKit = true; e.webPlacedNow = true; e.webDistToOpp = 3.5f; e.myHp = 10f; e.dist = 3.5f; e.hotbarHeals = 2;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.40f, "Tactical self-web + heal window must be rewarded");
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.20f, "Tactical self-web + heal window must be rewarded");
 
-		// Solid Block path-blocking + Inventory Refill (safe distance open, refill, close):
+		// Solid Block path-blocking (capped at 2/round) + Inventory Refill (capped at 3/round) + global episode positive cap <= 1.10f!
+		SkillShaping.EpisodeBudget b = new SkillShaping.EpisodeBudget();
 		e.clear(); e.multiKit = true; e.blockPlacedNow = true; e.blockBetween = true; e.dist = 3.2f;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.35f, "Solid block blocking chase path must be rewarded");
+		assertTrue(SkillShaping.reward(e, 1f, b) >= 0.18f, "First solid block blocking chase path must be rewarded");
+		assertTrue(SkillShaping.reward(e, 1f, b) >= 0.18f, "Second solid block must be rewarded");
+		assertEquals(0f, SkillShaping.reward(e, 1f, b), 1e-6f, "3rd+ block in one round must give 0 reward (anti-block-spam cap)");
 		e.clear(); e.multiKit = true; e.refilledNow = true; e.dist = 6.5f;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.55f, "Safe-distance backpack refill must be rewarded");
+		for (int k = 0; k < 10; k++) SkillShaping.reward(e, 1f, b);
+		assertTrue(b.posTotal <= SkillShaping.MAX_EP_POS_SHAPING + 1e-5f, "Episode positive shaping must never exceed cap: " + b.posTotal);
 		e.clear(); e.multiKit = true; e.pressedInvClose = true; e.hotbarHeals = 2;
-		assertTrue(SkillShaping.reward(e, 1f) >= 0.15f, "Closing inventory after refill must be rewarded");
+		assertTrue(SkillShaping.reward(e, 1f) >= 0.08f, "Closing inventory after refill must be rewarded");
 	}
 
 	@Test

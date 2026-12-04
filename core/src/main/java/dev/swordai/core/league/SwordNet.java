@@ -124,7 +124,7 @@ public final class SwordNet {
 		final float[] cat = new float[CAT], wide = new float[64], oldT = new float[OLD], newT = new float[NEW];
 		final float[] terrH = new float[TERRAIN_DIM];
 		final float[] topPre = new float[TOP], moeRouterIn = new float[MOE_ROUTER_IN], top = new float[TOP], ptrIn = new float[PTR_IN], tacIn = new float[SlotEncoder.TAC_DIM];
-		boolean ownUsing, heldSmpItem, heldConsumable, stepAhead, heldAxeOppShield, useMainAllowed, applyUseHold;
+		boolean ownUsing, heldSmpItem, heldConsumable, applyItemUseBias, stepAhead, heldAxeOppShield, useMainAllowed, applyUseHold;
 		float aimGateVal;
 		final float[] preGateAim = new float[JUMP_AT];
 		final float[] hOut = new float[ObsMemory.GRU_HIDDEN];
@@ -325,8 +325,9 @@ public final class SwordNet {
 		}
 		sc.applyUseHold = sc.ownUsing && (sc.useMainAllowed || sc.tacIn[16] < 0.70f);
 		if (sc.applyUseHold) sc.base[USE_AT + 1] += useHoldBias.w[0];
+		sc.applyItemUseBias = sc.heldConsumable && (sc.tacIn[39] < 0.5f || sc.tacIn[15] >= 0.64f);
+		if (sc.applyItemUseBias) sc.base[USE_AT + 1] += itemUseBias.w[0];
 		if (sc.heldConsumable) {
-			sc.base[USE_AT + 1] += itemUseBias.w[0];
 			float g = 1f / (1f + (float) Math.exp(-smpAimGate.w[0]));
 			sc.aimGateVal = g;
 			for (int i = 0; i < JUMP_AT; i++) {
@@ -470,7 +471,7 @@ public final class SwordNet {
 		arUse.backward(sc.arUseIn, 0, ws.dLogits, USE_AT, null, 0, ws.grads);
 		arAttack.backward(sc.arAttackIn, 0, ws.dLogits, ATTACK_AT, null, 0, ws.grads);
 		if (sc.applyUseHold) ws.grads[useHoldBias.id][0] += ws.dLogits[USE_AT + 1];
-		if (sc.heldConsumable) ws.grads[itemUseBias.id][0] += ws.dLogits[USE_AT + 1];
+		if (sc.applyItemUseBias) ws.grads[itemUseBias.id][0] += ws.dLogits[USE_AT + 1];
 		if (sc.stepAhead) ws.grads[terrStepBias.id][0] += ws.dLogits[JUMP_AT + 1];
 		if (sc.heldAxeOppShield) ws.grads[axeBreakBias.id][0] += ws.dLogits[ATTACK_AT + 1];
 

@@ -115,36 +115,36 @@ public final class InventoryObs {
 
 	public static int countPotions(Player p) {
 		Inventory inv = p.getInventory();
-		int c = 0;
-		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isPotion(inv.getItem(i))) c += inv.getItem(i).getCount();
+		int c = isPotion(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
+		for (int i = 0; i < 36; i++) if (isPotion(inv.getItem(i))) c += inv.getItem(i).getCount();
 		return c;
 	}
 
 	public static int countPearls(Player p) {
 		Inventory inv = p.getInventory();
 		int c = isPearl(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
-		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isPearl(inv.getItem(i))) c += inv.getItem(i).getCount();
+		for (int i = 0; i < 36; i++) if (isPearl(inv.getItem(i))) c += inv.getItem(i).getCount();
 		return c;
 	}
 
 	public static int countWebs(Player p) {
 		Inventory inv = p.getInventory();
 		int c = isWeb(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
-		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isWeb(inv.getItem(i))) c += inv.getItem(i).getCount();
+		for (int i = 0; i < 36; i++) if (isWeb(inv.getItem(i))) c += inv.getItem(i).getCount();
 		return c;
 	}
 
 	public static int countTotems(Player p) {
 		Inventory inv = p.getInventory();
 		int c = isTotem(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
-		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isTotem(inv.getItem(i))) c += inv.getItem(i).getCount();
+		for (int i = 0; i < 36; i++) if (isTotem(inv.getItem(i))) c += inv.getItem(i).getCount();
 		return c;
 	}
 
 	public static int countBlocks(Player p) {
 		Inventory inv = p.getInventory();
-		int c = 0;
-		for (int i = 0; i < ObsSpec.HOTBAR_SLOTS; i++) if (isBlock(inv.getItem(i))) c += inv.getItem(i).getCount();
+		int c = isBlock(p.getOffhandItem()) ? p.getOffhandItem().getCount() : 0;
+		for (int i = 0; i < 36; i++) if (isBlock(inv.getItem(i))) c += inv.getItem(i).getCount();
 		return c;
 	}
 

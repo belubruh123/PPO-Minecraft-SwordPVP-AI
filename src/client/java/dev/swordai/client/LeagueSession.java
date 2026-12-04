@@ -75,7 +75,7 @@ final class LeagueSession implements AgentSession {
 	private final int[] chkSmpTicks = new int[2], chkSlotSw = new int[2], chkSwapPanic = new int[2], chkShieldTicks = new int[2];
 	private final int[] chkUseFlips = new int[2], chkUseRuns = new int[2], chkUseRunTicks = new int[2], chkShieldBlocks = new int[2], chkAxeBreaks = new int[2], chkGapsEaten = new int[2], chkPotsUsed = new int[2];
 	private final int[] chkPearls = new int[2], chkGoodPearls = new int[2], chkBadPearls = new int[2], chkWebs = new int[2], chkWebHits = new int[2], chkBlocks = new int[2], chkRefills = new int[2], chkTotemPops = new int[2], chkBadTurns = new int[2], chkOffSteak = new int[2], chkLedgeTicks = new int[2], chkLedgeJumps = new int[2];
-	private int lastSwapTick = -100, useRunLen, prevPotions, prevPearls, prevWebs, prevBlocks, prevTotems, prevHotbarHeals, lockHotbarTicksLeft, prevHeadMask = ActionSpace.PHASE1_HEADS;
+	private int lastSwapTick = -100, useRunLen, prevPotions, prevPearls, prevWebs, prevBlocks, prevTotems, prevHotbarHeals, prevBackpackHeals, lockHotbarTicksLeft, prevHeadMask = ActionSpace.PHASE1_HEADS;
 	private float searchStartMyHp, searchStartBotHp, prevPhi, epDealt, epTaken, turnYaw, turnPitch, prevAbsorption, prevBotShieldCd;
 	private float prevMyEffHp = 20f, prevDist = 4f, prevPitchDeg, prevPitchBeforeAct, prevYawTurnDeg, prevOwnSpeed, prevOwnStrength, prevOwnFireRes;
 	private float emaAim = 0.88f, emaLow = 0.05f, emaWhf = 0.05f, emaSwWr = 0.50f, emaSmpWr = 0.50f;
@@ -83,6 +83,7 @@ final class LeagueSession implements AgentSession {
 	private boolean oppWasBlockingOnSwing, prevHeldHealPot, prevHeldSpeedPot, prevHeldStrengthPot, prevHeldFireResPot, prevHeldSplashPot;
 	private boolean prevHeldSword, prevHeldAxe, prevHeldGap, prevHeldPearl, prevHeldWeb, prevHeldBlock, prevOffhandSteakEat, prevPressedInvOpen, prevPressedInvClose, prevRefilledThisTick;
 	private final SkillShaping.Events shapeEv = new SkillShaping.Events();
+	private final SkillShaping.EpisodeBudget shapeBudget = new SkillShaping.EpisodeBudget();
 	private String checkOppName = "";
 	private long totalTicks;
 	private final long startedMs = System.currentTimeMillis();
@@ -420,11 +421,13 @@ final class LeagueSession implements AgentSession {
 		prevTotems = totemsNow;
 		int hotbarHealsNow = InventoryObs.countHotbarHeals(me);
 		int backpackHealsNow = InventoryObs.countBackpackHeals(me);
-		boolean refilledNow = purePolicy && epTicks > 0 && (prevRefilledThisTick || hotbarHealsNow > prevHotbarHeals);
+		// Strictly require backpack heal count to DROP while hotbar heal count RISES (zero F-swap offhand farming!).
+		boolean refilledNow = purePolicy && epTicks > 0 && backpackHealsNow < prevBackpackHeals && hotbarHealsNow > prevHotbarHeals;
 		if (refilledNow) {
 			statRefills++; if (mode == Mode.CHECK) chkRefills[si]++;
 		}
 		prevHotbarHeals = hotbarHealsNow;
+		prevBackpackHeals = backpackHealsNow;
 		float botCdNow = truth.botShieldCd();
 		boolean axeBrokeNow = botCdNow > prevBotShieldCd + 0.5f;
 		if (axeBrokeNow) {
@@ -516,7 +519,7 @@ final class LeagueSession implements AgentSession {
 			shapeEv.blockBetween = blockBetween;
 			shapeEv.hotbarHeals = hotbarHealsNow;
 			shapeEv.backpackHeals = backpackHealsNow;
-			shapeR = SkillShaping.reward(shapeEv, SkillShaping.scale(learner.critic.params.adamSteps));
+			shapeR = SkillShaping.reward(shapeEv, SkillShaping.scale(learner.critic.params.adamSteps), shapeBudget);
 		}
 		prevMyEffHp = meEffHpNow;
 		prevDist = facts.reachDist;
@@ -827,7 +830,7 @@ final class LeagueSession implements AgentSession {
 
 		boolean nonFinite = !Float.isFinite(s.policyLoss) || !Float.isFinite(s.valueLoss) || learner.hasNonFiniteWeights();
 		float lowLimit = stage >= 7 ? 0.55f : 0.35f;
-		boolean severeDrop = statClose >= 200 && statClicks >= 20 && (aimRate < 0.55f || whfRate > 0.30f || lowRate > lowLimit);
+		boolean severeDrop = !freezePtr && statClose >= 200 && statClicks >= 20 && (aimRate < 0.55f || whfRate > 0.30f || lowRate > lowLimit);
 		badUpdates = severeDrop ? badUpdates + 1 : 0;
 		if (nonFinite || badUpdates >= 10) {
 			recoverFromCollapse(nonFinite ? "non-finite loss/weights"
@@ -917,7 +920,8 @@ final class LeagueSession implements AgentSession {
 		observer.resetEpisode();
 		observer.body().setItemReactionTicks(mode == Mode.TRAIN ? (3 + rng.nextInt(2)) : 3);
 		clock.reset(); motor.reset(); if (learner != null) learner.resetEpisode(); memCheck.reset();
-		hasPrev = false; usingItem = false; lastSwapTick = -100; prevPotions = 0; prevPearls = 0; prevWebs = 0; prevBlocks = 0; prevTotems = 0; prevHotbarHeals = 0; lockHotbarTicksLeft = 0; prevHeadMask = ActionSpace.PHASE1_HEADS;
+		hasPrev = false; usingItem = false; lastSwapTick = -100; prevPotions = 0; prevPearls = 0; prevWebs = 0; prevBlocks = 0; prevTotems = 0; prevHotbarHeals = 0; prevBackpackHeals = 0; lockHotbarTicksLeft = 0; prevHeadMask = ActionSpace.PHASE1_HEADS;
+		shapeBudget.reset();
 		prevPhi = epDealt = epTaken = prevAbsorption = prevBotShieldCd = 0f; epTicks = ownCombo = oppCombo = critChain = 0;
 		prevMyEffHp = 20f; prevDist = 4f; prevPitchDeg = prevPitchBeforeAct = prevYawTurnDeg = prevOwnSpeed = prevOwnStrength = prevOwnFireRes = 0f;
 		prevHeldHealPot = prevHeldSpeedPot = prevHeldStrengthPot = prevHeldFireResPot = prevHeldSplashPot = false;

@@ -12,6 +12,9 @@ package dev.swordai.core.league;
 public final class SkillShaping {
 	private SkillShaping() {}
 
+	/** Hard per-episode ceiling on cumulative POSITIVE shaping so winning the round (+1.0) ALWAYS dominates over item farming! */
+	public static final float MAX_EP_POS_SHAPING = 1.10f;
+
 	/** Anneals shaping smoothly from 1.0 (first ~700 Stage-9 updates / ~12 h) down to 0.35 by ~1400 updates (~24 h). */
 	public static float scale(long criticAdamSteps) {
 		long updates = criticAdamSteps / 64L;
@@ -19,6 +22,15 @@ public final class SkillShaping {
 		if (updates >= 1400L) return 0.35f;
 		float t = (updates - 700L) / 700f;
 		return 1.0f - 0.65f * t;
+	}
+
+	/** Per-episode budget tracker preventing multi-use item spamming from ever outweighing winning the round. */
+	public static final class EpisodeBudget {
+		public int rewardedBlocks;
+		public int rewardedRefills;
+		public float posTotal;
+
+		public void reset() { rewardedBlocks = 0; rewardedRefills = 0; posTotal = 0f; }
 	}
 
 	/** Per-tick ground-truth combat & item transition snapshot (training-only). */
@@ -86,23 +98,28 @@ public final class SkillShaping {
 		}
 	}
 
-	/** Computes dense skill-acquisition shaping reward for one training tick (strictly 0 on Pure Sword!). */
+	/** Stateless convenience overload for unit tests (uses fresh unspent budget). */
 	public static float reward(Events e, float scale) {
+		return reward(e, scale, null);
+	}
+
+	/** Computes dense skill-acquisition shaping reward for one training tick (strictly 0 on Pure Sword; positive total capped per episode!). */
+	public static float reward(Events e, float scale, EpisodeBudget budget) {
 		if (!e.multiKit || scale <= 0f) return 0f;
 		float r = 0f;
 		float absYawErr = Math.abs(e.yawErrDeg);
 
 		// 1. Offhand Steak anti-bug: punish eating offhand Steak mid-melee or while not hungry
 		if (e.offhandSteakEat && (e.hunger >= 0.70f || e.dist < 4.5f)) {
-			r -= 0.10f;
+			r -= 0.12f;
 		}
 
 		// 2. Axe Shield-Break: break opponent's Shield cleanly, then snap back to Sword
 		if (e.axeBrokeNow) {
-			r += 0.50f;
+			r += 0.30f;
 		} else if (e.heldAxe) {
-			if (e.oppShieldUp && e.dist <= 4.5f) r += 0.04f;
-			else if (!e.oppShieldUp && e.dist <= 4.5f) r -= 0.025f;
+			if (e.oppShieldUp && e.dist <= 4.5f) r += 0.02f;
+			else if (!e.oppShieldUp && e.dist <= 4.5f) r -= 0.015f;
 		}
 
 		// 3. Splash Heal II: heal at 5-7 hearts (<=14.5 HP) staring straight down at feet (>=58 deg), NEVER throw far away!
@@ -111,45 +128,45 @@ public final class SkillShaping {
 			boolean goodPitch = e.pitchDeg >= 58f;
 			boolean actuallyHealed = (e.myHp - e.prevMyHp) >= 2.0f;
 			if (goodHp && goodPitch) {
-				r += actuallyHealed ? 0.60f : 0.45f;
+				r += actuallyHealed ? 0.32f : 0.24f;
 			} else if (!goodPitch) {
-				r -= 0.40f; // threw splash heal far away / into opponent!
+				r -= 0.30f; // threw splash heal far away / into opponent!
 			} else if (e.prevMyHp > 16.5f) {
-				r -= 0.25f; // wasted heal pot at high HP
+				r -= 0.18f; // wasted heal pot at high HP
 			}
 		} else if (e.heldHealPot && e.heldSplashPot && e.myHp <= 14.5f) {
 			// Pre-aim shaping: look straight down at feet BEFORE splashing!
-			if (e.pitchDeg >= 58f) r += 0.025f;
-			else if (e.pitchDeg > e.prevPitchDeg + 3f) r += 0.015f;
+			if (e.pitchDeg >= 58f) r += 0.015f;
+			else if (e.pitchDeg > e.prevPitchDeg + 3f) r += 0.010f;
 		}
 
 		// 4. Adaptive Buff Potions (Speed II / Strength II / Fire Res): buff when unbuffed, NEVER panic-splash Strength when low HP!
-		if (e.gainedSpeedNow && e.prevOwnSpeed < 0.05f) r += 0.40f;
-		if (e.gainedStrengthNow && e.prevOwnStrength < 0.05f) r += 0.40f;
-		if (e.gainedFireResNow && e.prevOwnFireRes < 0.05f) r += (e.ownOnFire ? 0.55f : 0.35f);
+		if (e.gainedSpeedNow && e.prevOwnSpeed < 0.05f) r += 0.22f;
+		if (e.gainedStrengthNow && e.prevOwnStrength < 0.05f) r += 0.22f;
+		if (e.gainedFireResNow && e.prevOwnFireRes < 0.05f) r += (e.ownOnFire ? 0.30f : 0.18f);
 		if (e.speedPotUsedNow) {
-			if (e.prevOwnSpeed >= 0.15f) r -= 0.35f; // wasted duplicate speed
-			else if (e.myHp <= 10.0f && e.dist < 5.0f) r -= 0.45f; // panic-splashed speed to heal!
-			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.25f; // splashed far away
+			if (e.prevOwnSpeed >= 0.15f) r -= 0.25f; // wasted duplicate speed
+			else if (e.myHp <= 10.0f && e.dist < 5.0f) r -= 0.35f; // panic-splashed speed to heal!
+			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.20f; // splashed far away
 		}
 		if (e.strengthPotUsedNow) {
-			if (e.prevOwnStrength >= 0.15f) r -= 0.35f; // wasted duplicate strength
-			else if (e.myHp <= 10.0f && e.dist < 5.0f) r -= 0.50f; // panic-splashed strength to heal!
-			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.25f;
+			if (e.prevOwnStrength >= 0.15f) r -= 0.25f; // wasted duplicate strength
+			else if (e.myHp <= 10.0f && e.dist < 5.0f) r -= 0.40f; // panic-splashed strength to heal!
+			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.20f;
 		}
 		if (e.fireResPotUsedNow) {
-			if (e.prevOwnFireRes >= 0.15f) r -= 0.35f;
-			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.25f;
+			if (e.prevOwnFireRes >= 0.15f) r -= 0.25f;
+			else if (e.heldSplashPot && e.pitchDeg < 50f) r -= 0.20f;
 		}
 
 		// 5. Golden Apple: eat cleanly at <=14.5 HP while backing/retreating, NEVER spinning in circles!
 		if (e.gapDoneNow) {
-			r += (e.prevMyHp <= 15.0f || e.dist >= 4.5f) ? 0.55f : 0.20f;
+			r += (e.prevMyHp <= 15.0f || e.dist >= 4.5f) ? 0.30f : 0.10f;
 		} else if (e.heldGap && e.ownUsing) {
 			if (e.yawTurnDeg >= 18f) {
-				r -= 0.03f; // kills spinning in circles while eating gapple!
+				r -= 0.025f; // kills spinning in circles while eating gapple!
 			} else if (e.myHp <= 15.0f && (e.dist >= 4.0f || e.dist > e.prevDist + 0.03f)) {
-				r += 0.018f;
+				r += 0.010f;
 			}
 		}
 
@@ -157,61 +174,76 @@ public final class SkillShaping {
 		if (e.pearlThrownNow) {
 			boolean openAhead = e.rayCenter >= 0.24f;
 			if (e.myHp <= 13.5f && absYawErr >= 95f && openAhead && e.pitchDeg >= -40f && e.pitchDeg <= 30f) {
-				r += 0.60f; // clean Pearl-Escape!
+				r += 0.32f; // clean Pearl-Escape!
 			} else if (e.myHp >= 13.0f && e.dist >= 9.5f && absYawErr <= 30f && e.rayCenter >= 0.28f) {
-				r += 0.55f; // clean Pearl-Chase!
+				r += 0.28f; // clean Pearl-Chase!
 			} else {
-				r -= 0.45f; // bad Pearl (into close opponent face or point-blank wall)!
+				r -= 0.30f; // bad Pearl (into close opponent face or point-blank wall)!
 			}
 		}
 
 		// 7. Cobweb: BOTH Trap-Opponent (web on opponent) AND Self-Trap + Heal (low HP while pursued with heal available)!
 		if (e.webPlacedNow) {
 			if (e.webDistToOpp <= 2.2f || e.oppInWeb) {
-				r += 0.60f; // trapped opponent cleanly!
+				r += 0.32f; // trapped opponent cleanly!
 			} else if (e.myHp <= 12.5f && e.dist <= 4.8f && e.hotbarHeals > 0) {
-				r += 0.48f; // tactical self-trap / cut-off web to buy heal window!
+				r += 0.24f; // tactical self-trap / cut-off web to buy heal window!
 			} else {
-				r -= 0.14f; // wasted web nowhere near combat
+				r -= 0.12f; // wasted web nowhere near combat
 			}
 		}
 
-		// 8. Solid Building Blocks: place block between self & pursuing opponent to block path / create escape!
+		// 8. Solid Building Blocks: place block between self & pursuing opponent (max 2 rewarded blocks/round to prevent block-spam farming!)
 		if (e.blockPlacedNow) {
+			boolean canRewardBlk = budget == null || budget.rewardedBlocks < 2;
 			if (e.blockBetween && e.dist >= 1.5f && e.dist <= 5.5f) {
-				r += 0.42f; // blocked opponent's chase path!
-			} else if (e.myHp <= 14.0f && e.dist <= 5.0f) {
-				r += 0.18f; // defensive terrain block while retreating
+				if (canRewardBlk) {
+					r += 0.20f;
+					if (budget != null) budget.rewardedBlocks++;
+				}
+			} else if (e.myHp <= 14.0f && e.dist <= 5.0f && canRewardBlk) {
+				r += 0.08f;
+				if (budget != null) budget.rewardedBlocks++;
 			} else if (e.dist > 7.0f && e.myHp > 15.0f) {
-				r -= 0.08f; // random block spam out of combat
+				r -= 0.06f; // random block spam out of combat
 			}
 		}
 
-		// 9. Inventory Refill (E): retreat first when hotbar heals empty & backpack has heals, refill, close!
+		// 9. Inventory Refill (E): retreat first when hotbar heals empty & backpack has heals, refill (max 3 rewarded refills/round), close!
 		if (e.refilledNow) {
-			r += (e.dist >= 4.5f || absYawErr >= 95f) ? 0.60f : 0.25f;
+			boolean canRewardRfl = budget == null || budget.rewardedRefills < 3;
+			if (canRewardRfl) {
+				r += (e.dist >= 4.5f || absYawErr >= 95f) ? 0.26f : 0.12f;
+				if (budget != null) budget.rewardedRefills++;
+			}
 		}
 		if (e.hotbarHeals == 0 && e.backpackHeals > 0 && !e.invOpen) {
 			if (e.dist > e.prevDist + 0.06f && (absYawErr >= 90f || e.dist >= 5.0f)) {
-				r += 0.015f; // run away to create safe refill window!
+				r += 0.008f; // run away to create safe refill window!
 			}
 		}
 		if (e.pressedInvOpen) {
 			if (e.hotbarHeals >= 2 || e.backpackHeals == 0) {
-				r -= 0.25f; // don't open inventory when hotbar still has heals or backpack is empty
+				r -= 0.20f; // don't open inventory when hotbar still has heals or backpack is empty
 			} else if (e.dist < 3.8f && absYawErr < 95f) {
-				r -= 0.25f; // don't open inventory right in an opponent's face!
+				r -= 0.20f; // don't open inventory right in an opponent's face!
 			} else if (e.hotbarHeals == 0 && e.backpackHeals > 0 && e.dist >= 4.5f) {
-				r += 0.15f; // smart safe-distance inventory open to refill!
+				r += 0.08f; // smart safe-distance inventory open to refill!
 			}
 		}
 		if (e.pressedInvClose && e.hotbarHeals > 0) {
-			r += 0.20f; // closed inventory cleanly after refilling!
+			r += 0.10f; // closed inventory cleanly after refilling!
 		}
 		if (e.invOpen && (e.backpackHeals == 0 || e.hotbarHeals >= 3 || e.dist < 3.5f)) {
-			r -= 0.08f; // don't linger in open inventory once refilled or opponent closes in!
+			r -= 0.06f; // don't linger in open inventory once refilled or opponent closes in!
 		}
 
-		return Math.max(-0.8f, Math.min(0.8f, r)) * scale;
+		float out = Math.max(-0.5f, Math.min(0.4f, r)) * scale;
+		if (budget != null && out > 0f) {
+			float rem = Math.max(0f, MAX_EP_POS_SHAPING * scale - budget.posTotal);
+			if (out > rem) out = rem;
+			budget.posTotal += out;
+		}
+		return out;
 	}
 }
