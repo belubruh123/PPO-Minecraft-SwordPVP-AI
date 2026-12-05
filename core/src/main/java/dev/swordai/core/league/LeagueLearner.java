@@ -105,12 +105,16 @@ public final class LeagueLearner {
 	public void recordStyle(float[] styleProbs, float styleWeight) { rollout.setStyle(styleProbs, styleWeight); }
 
 	public LeaguePpo.Stats update(float bootstrap, SwordNet priorNet, float priorWeight, float kickWeight) {
-		return update(bootstrap, priorNet, priorWeight, kickWeight, false);
+		return update(bootstrap, priorNet, priorWeight, kickWeight, false, ActionSpace.ALL_HEADS);
 	}
 
 	public LeaguePpo.Stats update(float bootstrap, SwordNet priorNet, float priorWeight, float kickWeight, boolean freezePointer) {
+		return update(bootstrap, priorNet, priorWeight, kickWeight, freezePointer, ActionSpace.ALL_HEADS);
+	}
+
+	public LeaguePpo.Stats update(float bootstrap, SwordNet priorNet, float priorWeight, float kickWeight, boolean freezePointer, int demoHeadMask) {
 		rollout.computeGae(bootstrap, LeaguePpo.GAMMA, LeaguePpo.LAMBDA);
-		LeaguePpo.Stats s = ppo.update(actor, critic, rollout, priorNet, priorWeight, kickWeight, freezePointer);
+		LeaguePpo.Stats s = ppo.update(actor, critic, rollout, priorNet, priorWeight, kickWeight, freezePointer, demoHeadMask);
 		rollout.clear(); updates++;
 		return s;
 	}

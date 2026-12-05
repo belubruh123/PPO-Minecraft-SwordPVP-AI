@@ -1498,6 +1498,76 @@ final class LeagueTest {
 		return -coef / 3.0 * (Math.log(p[hbOff + 1 + 0]) + Math.log(p[hbOff + 1 + 2]) + Math.log(p[hbOff + 1 + 5]));
 	}
 
+	@Test
+	void stage9v5FadingPointerKickstartSeparatesAllSlotsWithZeroSwordDrift() {
+		assertEquals(0.45f, SkillKickstart.kickWeight(0L), 1e-6f);
+		assertTrue(SkillKickstart.kickWeight(225L * 64L) > 0.20f && SkillKickstart.kickWeight(225L * 64L) < 0.25f);
+		assertEquals(0.0f, SkillKickstart.kickWeight(450L * 64L), 1e-6f);
+		assertEquals(0.0f, SkillKickstart.kickWeight(999L * 64L), 1e-6f);
+
+		int[] demo = new int[ActionSpace.HEADS];
+		Obs base = new Obs();
+		base.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 1.0f;
+		base.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_DIST] = 3.2f / 24f;
+		base.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_SPEED] = 0.8f;
+		base.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_STRENGTH] = 0.8f;
+		putSlot(base.slots, 0, ObsSpec.SF_SWORD, 0.85f, 1f);
+		putSlot(base.slots, 1, ObsSpec.SF_AXE, 0.85f, 0f);
+		putSlot(base.slots, 2, ObsSpec.SF_GAP, 0.65f, 0f); base.slots[2 * ObsSpec.SLOT_FEATS + ObsSpec.SF_EFF_HEAL] = 0.6f;
+		putSlot(base.slots, 3, ObsSpec.SF_POTION, 1.0f, 0f); base.slots[3 * ObsSpec.SLOT_FEATS + ObsSpec.SF_EFF_HEAL] = 1f; base.slots[3 * ObsSpec.SLOT_FEATS + ObsSpec.SF_IS_SPLASH] = 1f;
+		putSlot(base.slots, 4, ObsSpec.SF_POTION, 0.75f, 0f); base.slots[4 * ObsSpec.SLOT_FEATS + ObsSpec.SF_EFF_STRENGTH] = 1f;
+		putSlot(base.slots, 6, ObsSpec.SF_PEARL, 0.50f, 0f);
+		// Pure Sword MUST get exact 0.0f kickstart weight:
+		assertEquals(0f, SkillKickstart.compute(false, base.vec, base.slots, 0, demo), 0f);
+		// Priority verification (user 5-point checklist):
+		assertTrue(SkillKickstart.compute(true, base.vec, base.slots, 0, demo) > 0f);
+		assertEquals(1, demo[ActionSpace.HOTBAR_SLOT], "Neutral melee -> Sword (slot 0 -> action 1)");
+		Obs oSh = new Obs(); oSh.copyFrom(base); oSh.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OPP_USING] = 1f;
+		SkillKickstart.compute(true, oSh.vec, oSh.slots, 0, demo);
+		assertEquals(2, demo[ActionSpace.HOTBAR_SLOT], "oppShield -> Axe (slot 1 -> action 2)");
+		Obs oLow = new Obs(); oLow.copyFrom(base); oLow.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_HEALTH] = 0.45f;
+		SkillKickstart.compute(true, oLow.vec, oLow.slots, 0, demo);
+		assertEquals(4, demo[ActionSpace.HOTBAR_SLOT], "Low HP with Splash Heal + Gap -> prioritize Splash Heal FIRST (slot 3 -> action 4)");
+		Obs oStr = new Obs(); oStr.copyFrom(base); oStr.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_DIST] = 8.0f / 24f; oStr.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_OWN_STRENGTH] = 0f;
+		SkillKickstart.compute(true, oStr.vec, oStr.slots, 0, demo);
+		assertEquals(5, demo[ActionSpace.HOTBAR_SLOT], "Unbuffed safe distance -> Strength Pot (slot 4 -> action 5)");
+		Obs oChase = new Obs(); oChase.copyFrom(base); oChase.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_DIST] = 13.0f / 24f;
+		SkillKickstart.compute(true, oChase.vec, oChase.slots, 0, demo);
+		assertEquals(7, demo[ActionSpace.HOTBAR_SLOT], "Healthy & opp >= 10.5b -> Pearl Chase (slot 6 -> action 7)");
+		Obs oPreGap = new Obs(); oPreGap.copyFrom(base); oPreGap.vec[ObsSpec.VEC_SCALARS + ObsSpec.SC_MEM_DIST] = 8.0f / 24f;
+		SkillKickstart.compute(true, oPreGap.vec, oPreGap.slots, 0, demo);
+		assertEquals(3, demo[ActionSpace.HOTBAR_SLOT], "High HP, far, buffed, no Absorption -> Pre-Gap (slot 2 -> action 3)");
+
+		// End-to-end neural separation proof: 55 mini-updates with fading Kickstarting cleanly separates all 5 states!
+		LeagueLearner learner = new LeagueLearner(64, 153L);
+		learner.ppo.lr = 5e-4f;
+		learner.ppo.maxLr = 1e-3f;
+		learner.ppo.klStop = 1.0f;
+		Obs[] states = {base, oSh, oLow, oStr, oChase};
+		int[] wantSlots = {0, 1, 3, 4, 6};
+		LeagueLearner.Decision dec = new LeagueLearner.Decision();
+		for (int upd = 0; upd < 55; upd++) {
+			for (int t = 0; t < 64; t++) {
+				Obs o = states[t % states.length];
+				o.priv[ObsSpec.PV_KIT_HAS_AXE] = 1f;
+				float w = SkillKickstart.compute(true, o.vec, o.slots, 0, demo);
+				learner.decide(o, ActionSpace.PHASE1_HEADS, false, 1f, dec);
+				learner.record(o, ActionSpace.PHASE1_HEADS, dec, 0f, t == 63, demo, w);
+			}
+			learner.update(0f, null, 0f, 0.45f, false, SkillKickstart.DEMO_HEADS);
+		}
+		SwordNet.Workspace ws = learner.actor.newWorkspace();
+		int hb = ActionSpace.OFFSETS[ActionSpace.HOTBAR_SLOT];
+		float[] zH = new float[ObsMemory.HIST], zS = new float[ObsMemory.SEEN], zG = new float[ObsMemory.GRU_HIDDEN];
+		for (int i = 0; i < states.length; i++) {
+			Obs o = states[i];
+			learner.actor.forward(ws, ws.step, o.peri, o.fovea, o.vec, o.slots, o.terrain, zH, zS, zG, null);
+			int best = -1; float bestV = -1e9f;
+			for (int s = 0; s < 9; s++) if (ws.step.logits[hb + 1 + s] > bestV) { bestV = ws.step.logits[hb + 1 + s]; best = s; }
+			assertEquals(wantSlots[i], best, "Pure neural SlotEncoder must separate tactical state " + i + " cleanly");
+		}
+	}
+
 	private static void putSlot(float[] slots, int idx, int cat, float tier, float selected) {
 		int off = idx * ObsSpec.SLOT_FEATS;
 		slots[off + ObsSpec.SF_PRESENT] = 1f;

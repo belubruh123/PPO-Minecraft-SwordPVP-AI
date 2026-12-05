@@ -109,7 +109,7 @@ public final class LeaguePpo {
 	}
 
 	private static void runChunk(ChunkWorker w, SwordNet actor, SwordCritic critic, LeagueRollout r, float[] adv, float invStd,
-			float[][] cachedPrior, int priorMaskLimit, float priorWeight, float kickWeight, int start, int len) {
+			float[][] cachedPrior, int priorMaskLimit, float priorWeight, float kickWeight, int demoHeadMask, int start, int len) {
 		Arrays.fill(w.chunkTop, 0);
 		System.arraycopy(r.hPrev[start], 0, w.hCur, 0, ObsMemory.GRU_HIDDEN);
 		for (int k = 0; k < len; k++) {
@@ -194,8 +194,12 @@ public final class LeaguePpo {
 				Policy.addKlGradient(sMask, w.styleBuf, pCur, r.styleWeight[t], w.chunkLogitsGrad[k]);
 			}
 			if (kickWeight > 0f && r.demoWeight[t] > 0f) {
-				w.sumDemo += addCeGrad(hm, r.demoAction[t], pCur, kickWeight * r.demoWeight[t], w.chunkLogitsGrad[k]);
-				w.demoCount++;
+				int dm = hm & demoHeadMask;
+				if (r.demoAction[t][ActionSpace.HOTBAR_SLOT] == 0) dm &= ~(1 << ActionSpace.HOTBAR_SLOT);
+				if (dm != 0) {
+					w.sumDemo += addCeGrad(dm, r.demoAction[t], pCur, kickWeight * r.demoWeight[t], w.chunkLogitsGrad[k]);
+					w.demoCount++;
+				}
 			}
 			critic.forward(w.criticWs, r.vec[t], r.priv[t], sc.hOut, sc.kitCtx(), r.terrain[t]);
 			float hlLoss = critic.backwardHlGauss(w.criticWs, r.returns[t], VALUE_COEF);
@@ -242,10 +246,14 @@ public final class LeaguePpo {
 	}
 
 	public Stats update(SwordNet actor, SwordCritic critic, LeagueRollout r, SwordNet priorNet, float priorWeight, float kickWeight) {
-		return update(actor, critic, r, priorNet, priorWeight, kickWeight, false);
+		return update(actor, critic, r, priorNet, priorWeight, kickWeight, false, ActionSpace.ALL_HEADS);
 	}
 
 	public Stats update(SwordNet actor, SwordCritic critic, LeagueRollout r, SwordNet priorNet, float priorWeight, float kickWeight, boolean freezePointer) {
+		return update(actor, critic, r, priorNet, priorWeight, kickWeight, freezePointer, ActionSpace.ALL_HEADS);
+	}
+
+	public Stats update(SwordNet actor, SwordCritic critic, LeagueRollout r, SwordNet priorNet, float priorWeight, float kickWeight, boolean freezePointer, int demoHeadMask) {
 		Stats st = new Stats();
 		int n = r.size();
 		if (n < CHUNK) return st;
@@ -308,14 +316,14 @@ public final class LeaguePpo {
 							ParamSet.zeroGrads(w.actorWs.grads);
 							ParamSet.zeroGrads(w.criticWs.grads);
 							w.resetChunkStats();
-							if (len > 0) runChunk(w, actor, critic, r, adv, invStd, priorRef, priorMaskLimit, priorWeight, kickWeight, start, len);
+							if (len > 0) runChunk(w, actor, critic, r, adv, invStd, priorRef, priorMaskLimit, priorWeight, kickWeight, demoHeadMask, start, len);
 						});
 					}
 					ParamSet.zeroGrads(mainWorker.actorWs.grads);
 					ParamSet.zeroGrads(mainWorker.criticWs.grads);
 					mainWorker.resetChunkStats();
 					int start0 = order[b] * CHUNK, len0 = Math.min(CHUNK, n - start0);
-					if (len0 > 0) runChunk(mainWorker, actor, critic, r, adv, invStd, priorRef, priorMaskLimit, priorWeight, kickWeight, start0, len0);
+					if (len0 > 0) runChunk(mainWorker, actor, critic, r, adv, invStd, priorRef, priorMaskLimit, priorWeight, kickWeight, demoHeadMask, start0, len0);
 					for (int s = 1; s < slots; s++) {
 						try { futures[s].get(); }
 						catch (InterruptedException e) { Thread.currentThread().interrupt(); throw new RuntimeException(e); }
@@ -338,7 +346,7 @@ public final class LeaguePpo {
 					mainWorker.resetChunkStats();
 					for (int ci = b; ci < bEnd; ci++) {
 						int start = order[ci] * CHUNK, len = Math.min(CHUNK, n - start);
-						if (len > 0) runChunk(mainWorker, actor, critic, r, adv, invStd, priorRef, priorMaskLimit, priorWeight, kickWeight, start, len);
+						if (len > 0) runChunk(mainWorker, actor, critic, r, adv, invStd, priorRef, priorMaskLimit, priorWeight, kickWeight, demoHeadMask, start, len);
 					}
 					sumPol += mainWorker.sumPol; sumVal += mainWorker.sumVal; sumKl += mainWorker.sumKl; sumClip += mainWorker.sumClip;
 					sumEnt += mainWorker.sumEnt; sumPrior += mainWorker.sumPrior; sumDemo += mainWorker.sumDemo;

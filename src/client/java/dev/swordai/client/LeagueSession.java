@@ -86,6 +86,8 @@ final class LeagueSession implements AgentSession {
 	private int lastAxeBreakTick = -1000;
 	private final SkillShaping.Events shapeEv = new SkillShaping.Events();
 	private final SkillShaping.EpisodeBudget shapeBudget = new SkillShaping.EpisodeBudget();
+	private final int[] prevDemoAction = new int[ActionSpace.HEADS];
+	private float prevDemoWeight;
 	private String checkOppName = "";
 	private long totalTicks;
 	private final long startedMs = System.currentTimeMillis();
@@ -602,8 +604,7 @@ final class LeagueSession implements AgentSession {
 	}
 
 	private boolean isStage8PhaseA() {
-		long limit = stage >= 9 ? 1280L : 7680L;
-		return mode == Mode.TRAIN && stage >= 8 && learner != null && learner.critic.params.adamSteps < limit;
+		return mode == Mode.TRAIN && stage == 8 && learner != null && learner.critic.params.adamSteps < 7680L;
 	}
 
 	private void tickTrain(LocalPlayer me, Truth truth, int stepMask, float shapeR, boolean dNow, boolean tNow, boolean dCrit, boolean koD, boolean koT) {
@@ -613,7 +614,7 @@ final class LeagueSession implements AgentSession {
 				me.getAttackStrengthScale(0f), truth.botCharge(), facts.reachDist, done);
 		if (hasPrev) {
 			float r = FixedReward.step(facts.damageDealt, facts.damageTaken, koD, koT, prevPhi, phi) + shapeR;
-			learner.record(prevObs, prevHeadMask, prevDec, r, done, null, 0f);
+			learner.record(prevObs, prevHeadMask, prevDec, r, done, prevDemoWeight > 0f ? prevDemoAction : null, prevDemoWeight);
 			if (learner.rollout.isFull()) runUpdate(done ? 0f : learner.bootstrapValue(obs));
 		}
 		prevPhi = phi;
@@ -672,6 +673,8 @@ final class LeagueSession implements AgentSession {
 			requestNextEpisode(truth); return;
 		}
 		learner.decide(obs, stepMask, false, 1f, dec);
+		prevDemoWeight = (stage >= 9 && isSmpKit())
+				? SkillKickstart.compute(true, obs.vec, obs.slots, shapeBudget.rewardedBlocks, prevDemoAction) : 0f;
 		prevObs.copyFrom(obs); prevHeadMask = stepMask; System.arraycopy(dec.action, 0, prevDec.action, 0, ActionSpace.HEADS);
 		prevDec.logp = dec.logp; prevDec.value = dec.value;
 		System.arraycopy(dec.action, 0, lastAction, 0, ActionSpace.HEADS); hasPrev = true;
@@ -841,7 +844,9 @@ final class LeagueSession implements AgentSession {
 		// OpenAI Five surgery warmup: when critic is newly initialized/reset (adamSteps < 384 = ~6 updates), keep prior KL high so noisy initial values never perturb the actor.
 		float pKl = (learner.updates < 10 || learner.critic.params.adamSteps < 384) ? 0.50f : baseKl;
 		boolean freezePtr = isStage8PhaseA();
-		LeaguePpo.Stats s = learner.update(bootstrap, priorNet, pKl, 0f, freezePtr);
+		float kickW = stage >= 9 ? SkillKickstart.kickWeight(learner.critic.params.adamSteps) : 0f;
+		int demoMask = stage >= 9 ? SkillKickstart.DEMO_HEADS : ActionSpace.ALL_HEADS;
+		LeaguePpo.Stats s = learner.update(bootstrap, priorNet, pKl, kickW, freezePtr, demoMask);
 		if (stage >= 8 && !freezePtr && !phaseBAnnounced) {
 			phaseBAnnounced = true;
 			SwordAi.LOGGER.info("Stage {} Phase B unlocked: pointer head unfrozen (criticAdamSteps={}, shapeScale={})",
@@ -919,7 +924,8 @@ final class LeagueSession implements AgentSession {
 		double secs = Math.max(1.0, (System.currentTimeMillis() - startedMs) / 1000.0);
 		float shPct = 100f * statShieldTicks / Math.max(1, statSmpTicks);
 		float shAvg = (float) statUseRunTicks / Math.max(1, statUseRuns);
-		String stageTag = stage >= 8 ? (stage + (freezePtr ? "A" : "B")) : String.valueOf(stage);
+		String stageTag = stage >= 9 ? String.format(Locale.ROOT, "9[k=%.2f,ce=%.2f]", kickW, s.demoCe)
+				: (stage >= 8 ? (stage + (freezePtr ? "A" : "B")) : String.valueOf(stage));
 		SwordAi.LOGGER.info(String.format(Locale.ROOT,
 				"league update %d (stage %s), %d steps (%.0f/s): pol %.4f val %.4f kl %.4f ent %.3f pKl %.3f ev %.2f lr %.1e aim %.0f%% low %.1f%% whf %.1f%% gru|w| %.2f moe [%d/%d/%d/%d%%] smp(sw=%d/%dpan sh=%.0f%%[avg%.1ft,%dflp,%dblk] axBrk=%d gap=%d pot=%d prl=%d/%dgd/%dbad wb=%d/%dhit blk=%d rfl=%d tm=%d bTrn=%d offStk=%d ldgJmp=%d/%d) kitWr(sw=%.0f%% smp=%.0f%%) | %s",
 				learner.updates, stageTag, learner.totalSteps, totalTicks / secs, s.policyLoss, s.valueLoss, s.approxKl, s.entropy, s.priorKl,
@@ -947,6 +953,7 @@ final class LeagueSession implements AgentSession {
 		prevHeldHealPot = prevHeldSpeedPot = prevHeldStrengthPot = prevHeldFireResPot = prevHeldSplashPot = false;
 		prevHeldSword = prevHeldAxe = prevHeldGap = prevHeldPearl = prevHeldWeb = prevHeldBlock = prevOffhandSteakEat = prevPressedInvOpen = prevPressedInvClose = prevRefilledThisTick = false;
 		prevSwitchedSlot = prevSwungSwordIntoShield = false;
+		prevDemoWeight = 0f;
 		lastAxeBreakTick = -1000;
 		EpisodePlan plan;
 		if (mode == Mode.CHECK) {
@@ -1022,16 +1029,16 @@ final class LeagueSession implements AgentSession {
 			plan.terraced = stage >= 8
 					? (fullSmp ? rng.nextFloat() < 0.60f : currentKit == EpisodePlan.KitMode.POT_PVP ? rng.nextFloat() < 0.30f : false)
 					: (stage >= 6 && (smpKit ? rng.nextFloat() < 0.50f : rng.nextFloat() < 0.20f));
-			// Stage 8/9 Two-Phase Option-Critic Lock-In-Hand curriculum (60% Phase A sub-skill discovery -> 15% Phase B maintenance; NEVER in checks!):
+			// Stage 8/9 sub-skill curriculum (Stage 9 uses 20% rare-trigger spawns w/o pointer lock since fading Kickstarting trains pointer from update 1):
 			if (stage >= 8 && smpKit && (currentMatch.startMoment == null || plan.terraced)) {
-				float lockProb = isStage8PhaseA() ? 0.60f : 0.15f;
+				float lockProb = stage >= 9 ? 0.20f : (isStage8PhaseA() ? 0.60f : 0.15f);
 				if (rng.nextFloat() < lockProb) {
 					if (currentKit == EpisodePlan.KitMode.POT_PVP) {
 						plan.startSubSkill = stage >= 9 ? (1 + rng.nextInt(3)) : (rng.nextBoolean() ? 1 : 2);
-						lockHotbarTicksLeft = plan.startSubSkill == 1 ? 26 : plan.startSubSkill == 2 ? 38 : 0;
+						lockHotbarTicksLeft = stage >= 9 ? 0 : (plan.startSubSkill == 1 ? 26 : plan.startSubSkill == 2 ? 38 : 0);
 					} else if (fullSmp) {
 						plan.startSubSkill = stage >= 9 ? (1 + rng.nextInt(5)) : (1 + rng.nextInt(4));
-						lockHotbarTicksLeft = (plan.startSubSkill == 2 || plan.startSubSkill == 3) ? 40 : 22;
+						lockHotbarTicksLeft = stage >= 9 ? 0 : ((plan.startSubSkill == 2 || plan.startSubSkill == 3) ? 40 : 22);
 					}
 				}
 			}
