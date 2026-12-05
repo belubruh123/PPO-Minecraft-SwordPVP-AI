@@ -21,8 +21,8 @@ public final class LeaguePpo {
 	public static final float MOE_BALANCE_COEF = 0.01f;
 	/** CAPS temporal smoothness coefficients (Mysore et al., ICRA 2021) — eliminates 20Hz shield-flick without crushing deliberate tactical hotbar switches. */
 	public static final float CAPS_USE_COEF = 0.08f, CAPS_HOTBAR_COEF = 0.005f, CAPS_CAM_COEF = 0.001f;
-	/** Reverse-KL (uniform cross-entropy) anti-collapse regularizer on multi-kit HOTBAR_SLOT & INVENTORY: unlike Shannon entropy (p*log p -> 0), d/dz = coef*(p - 1/K) NEVER vanishes when p -> 0! */
-	public static final float HOTBAR_REV_KL = 0.04f, INV_REV_KL = 0.02f;
+	/** Reverse-KL (uniform cross-entropy) anti-collapse regularizer on multi-kit HOTBAR_SLOT & INVENTORY: unlike Shannon entropy (p*log p -> 0), d/dz = coef*(p - 1/K) NEVER vanishes when p -> 0, while staying 10x smaller than melee advantage so Sword stays crisp (~93% T=1, 99.9% PLAY)! */
+	public static final float HOTBAR_REV_KL = 0.004f, INV_REV_KL = 0.005f;
 	private static final float[] YAW_NORM = normBins(ActionSpace.YAW_BINS);
 	private static final float[] PITCH_NORM = normBins(ActionSpace.PITCH_BINS);
 	// Precision heads (YAW/PITCH/invalid ATTACK) keep low entropy; Target-Item HOTBAR_SLOT balances clean exploration with CAPS stability.

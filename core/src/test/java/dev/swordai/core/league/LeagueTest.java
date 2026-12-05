@@ -1387,9 +1387,9 @@ final class LeagueTest {
 		e.clear(); e.multiKit = true; e.webPlacedNow = true; e.webDistToOpp = 3.5f; e.myHp = 10f; e.dist = 3.5f; e.hotbarHeals = 2;
 		assertTrue(SkillShaping.reward(e, 1f) >= 0.20f, "Tactical self-web + heal window must be rewarded");
 
-		// Solid Block path-blocking (capped at 2/round) + Inventory Refill (capped at 3/round) + global episode positive cap <= 1.10f!
+		// Solid Block path-blocking (capped at 2/round) + Inventory Refill (capped at 3/round) + global episode positive cap <= 1.60f!
 		SkillShaping.EpisodeBudget b = new SkillShaping.EpisodeBudget();
-		e.clear(); e.multiKit = true; e.blockPlacedNow = true; e.blockBetween = true; e.dist = 3.2f;
+		e.clear(); e.multiKit = true; e.myHp = 12f; e.blockPlacedNow = true; e.blockBetween = true; e.dist = 3.2f;
 		assertTrue(SkillShaping.reward(e, 1f, b) >= 0.18f, "First solid block blocking chase path must be rewarded");
 		assertTrue(SkillShaping.reward(e, 1f, b) >= 0.18f, "Second solid block must be rewarded");
 		assertEquals(0f, SkillShaping.reward(e, 1f, b), 1e-6f, "3rd+ block in one round must give 0 reward (anti-block-spam cap)");
@@ -1449,8 +1449,8 @@ final class LeagueTest {
 		float coef = LeaguePpo.HOTBAR_REV_KL;
 		LeaguePpo.addHotbarReverseKlGrad(sc, p, coef, g);
 		// Dead slots MUST receive a strong negative dL/dz (pushing logits UP!), NOT 0 like Shannon entropy!
-		assertTrue(g[hbOff + 1 + 2] < -0.01f, "Reverse-KL must rescue dead Axe slot even when p~1e-8: " + g[hbOff + 1 + 2]);
-		assertTrue(g[hbOff + 1 + 5] < -0.01f, "Reverse-KL must rescue dead Pot slot even when p~1e-8: " + g[hbOff + 1 + 5]);
+		assertTrue(g[hbOff + 1 + 2] < -0.001f, "Reverse-KL must rescue dead Axe slot even when p~1e-8: " + g[hbOff + 1 + 2]);
+		assertTrue(g[hbOff + 1 + 5] < -0.001f, "Reverse-KL must rescue dead Pot slot even when p~1e-8: " + g[hbOff + 1 + 5]);
 		assertEquals(0f, g[hbOff], 0f, "Masked keep slot must receive 0.0 gradient");
 		assertEquals(0f, g[hbOff + 1 + 1], 0f, "Masked empty slot must receive 0.0 gradient");
 		assertEquals(0f, g[hbOff + 1 + 0] + g[hbOff + 1 + 2] + g[hbOff + 1 + 5], 1e-6f, "Active Reverse-KL grads must sum to 0");
@@ -1481,6 +1481,15 @@ final class LeagueTest {
 		assertTrue(SkillShaping.reward(ev, 1f, b) <= -0.05f, "Pointless neutral-melee switch to Gap at 20 HP must be penalized");
 		ev.clear(); ev.multiKit = true; ev.epTick = 25; ev.swungSwordIntoShield = true; ev.heldSword = true;
 		assertTrue(SkillShaping.reward(ev, 1f, b) <= -0.05f, "Swinging Sword into raised Shield must be penalized");
+		// User priority checklist: high HP + far + no absorption -> Gap; low hunger + far -> Steak; duplicate Strength -> -0.20; return to Sword in neutral melee -> +0.18!
+		ev.clear(); ev.multiKit = true; ev.epTick = 30; ev.switchedSlot = true; ev.heldGap = true; ev.myHp = 20f; ev.dist = 8.0f; ev.absorption = 0f;
+		assertTrue(SkillShaping.reward(ev, 1f, b) >= 0.18f, "High-HP far pre-Gap when missing Absorption must be rewarded");
+		ev.clear(); ev.multiKit = true; ev.epTick = 35; ev.heldSword = true; ev.ownUsing = true; ev.offhandSteakEat = true; ev.hunger = 0.50f; ev.dist = 6.0f;
+		assertTrue(SkillShaping.reward(ev, 1f, b) > 0f, "Eating offhand Steak at low hunger & far distance must be rewarded");
+		ev.clear(); ev.multiKit = true; ev.epTick = 40; ev.switchedSlot = true; ev.heldStrengthPot = true; ev.ownStrength = 0.7f; ev.myHp = 20f; ev.dist = 3.0f;
+		assertTrue(SkillShaping.reward(ev, 1f, b) <= -0.18f, "Switching to Strength when already buffed must be strongly penalized");
+		ev.clear(); ev.multiKit = true; ev.epTick = 45; ev.switchedSlot = true; ev.heldSword = true; ev.myHp = 20f; ev.dist = 3.5f;
+		assertTrue(SkillShaping.reward(ev, 1f, b) >= 0.15f, "Returning to Sword in neutral melee must be rewarded");
 	}
 
 	private static double revKlLoss(float[] z, int hbOff, float coef) {

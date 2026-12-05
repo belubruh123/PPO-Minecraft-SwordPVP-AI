@@ -57,6 +57,7 @@ public final class SkillShaping {
 		public boolean ownInWeb;
 		public boolean ownOnFire;
 		public boolean ownUsing;
+		public boolean holdingShield;
 		public boolean invOpen;
 		public boolean pressedInvOpen;
 		public boolean pressedInvClose;
@@ -95,6 +96,9 @@ public final class SkillShaping {
 		public float ownSpeed, ownStrength, ownFireRes;
 		public float prevOwnSpeed, prevOwnStrength, prevOwnFireRes;
 		public float hunger;         // 0..1
+		public float prevHunger;     // 0..1
+		public float absorption;     // 0..1
+		public float ownUseTicks;    // 0..1 (/20t)
 		public float webDistToOpp;   // meters from placed web to opp (99 if none)
 		public boolean blockBetween; // placed solid block between self and pursuing opp
 		public int hotbarHealPots;   // count of Splash Heal II pots in hotbar
@@ -103,7 +107,7 @@ public final class SkillShaping {
 
 		public void clear() {
 			epTick = 0;
-			multiKit = oppShieldUp = oppInWeb = ownInWeb = ownOnFire = ownUsing = invOpen = pressedInvOpen = pressedInvClose = false;
+			multiKit = oppShieldUp = oppInWeb = ownInWeb = ownOnFire = ownUsing = holdingShield = invOpen = pressedInvOpen = pressedInvClose = false;
 			switchedSlot = swungSwordIntoShield = justBrokeShield = pearlReady = false;
 			heldSword = heldAxe = heldGap = heldHealPot = heldSpeedPot = heldStrengthPot = heldFireResPot = heldSplashPot = heldPearl = heldWeb = heldBlock = false;
 			offhandSteakEat = false;
@@ -114,7 +118,8 @@ public final class SkillShaping {
 			yawErrDeg = pitchDeg = prevPitchDeg = yawTurnDeg = 0f;
 			rayCenter = 1f;
 			ownSpeed = ownStrength = ownFireRes = prevOwnSpeed = prevOwnStrength = prevOwnFireRes = 0f;
-			hunger = 1f;
+			hunger = prevHunger = 1f;
+			absorption = ownUseTicks = 0f;
 			webDistToOpp = 99f;
 			blockBetween = false;
 			hotbarHealPots = hotbarHeals = backpackHeals = 0;
@@ -132,8 +137,12 @@ public final class SkillShaping {
 		float r = 0f;
 		float absYawErr = Math.abs(e.yawErrDeg);
 
-		// 0. Context-matched Switch-Initiation Shaping (solves 1.9 cooldown-reset credit-assignment barrier so A(switch)>0 on tick t;
-		//    40-60t per-category cooldown prevents Sword<->Item oscillation farming, and pointless neutral-melee switches get -0.08!)
+		boolean neutralMelee = e.myHp > 14.5f && !e.oppShieldUp && e.dist <= 5.5f && !e.ownOnFire;
+		boolean needPreGap = e.myHp >= 15.0f && e.dist >= 6.5f && e.absorption < 0.05f;
+		boolean needGap = (e.myHp <= 14.5f && e.hotbarHealPots == 0) || needPreGap;
+
+		// 0. Context-matched Switch-Initiation Shaping (exact priority: Sword in neutral melee; Splash Heal first at low HP near opp;
+		//    Gap at high HP & far opp when missing Absorption/Regen or low HP w/o Splash Heals; Buffs only when unbuffed & safe; Axe vs Shield!)
 		if (e.switchedSlot) {
 			boolean matched = false;
 			if (e.heldAxe && e.oppShieldUp && e.dist <= 4.5f) {
@@ -142,16 +151,16 @@ public final class SkillShaping {
 			} else if (e.heldHealPot && e.myHp <= 14.5f) {
 				matched = true;
 				if (budget == null || budget.claimSwitch(1, e.epTick, SWITCH_CD_TICKS)) r += 0.24f;
-			} else if (e.heldSpeedPot && e.ownSpeed < 0.05f && e.dist >= 5.5f && e.myHp > 11f) {
+			} else if (e.heldSpeedPot && e.ownSpeed < 0.05f && e.dist >= 6.0f && e.myHp > 12.5f) {
 				matched = true;
-				if (budget == null || budget.claimSwitch(2, e.epTick, 60)) r += 0.22f;
-			} else if (e.heldStrengthPot && e.ownStrength < 0.05f && e.dist >= 5.5f && e.myHp > 11f) {
+				if (budget == null || budget.claimSwitch(2, e.epTick, 60)) r += 0.20f;
+			} else if (e.heldStrengthPot && e.ownStrength < 0.05f && e.dist >= 6.0f && e.myHp > 12.5f) {
 				matched = true;
-				if (budget == null || budget.claimSwitch(3, e.epTick, 60)) r += 0.22f;
+				if (budget == null || budget.claimSwitch(3, e.epTick, 60)) r += 0.20f;
 			} else if (e.heldFireResPot && e.ownFireRes < 0.05f && (e.ownOnFire || e.dist >= 7.0f)) {
 				matched = true;
-				if (budget == null || budget.claimSwitch(4, e.epTick, 60)) r += 0.22f;
-			} else if (e.heldGap && e.myHp <= 14.5f && e.hotbarHealPots == 0) {
+				if (budget == null || budget.claimSwitch(4, e.epTick, 60)) r += 0.20f;
+			} else if (e.heldGap && needGap) {
 				matched = true;
 				if (budget == null || budget.claimSwitch(5, e.epTick, 50)) r += 0.22f;
 			} else if (e.heldPearl && e.pearlReady && ((e.myHp <= 12.5f && e.dist <= 7.0f) || (e.myHp >= 13.5f && e.dist >= 10.0f))) {
@@ -165,11 +174,23 @@ public final class SkillShaping {
 				if (budget == null || budget.claimSwitch(8, e.epTick, 50)) r += 0.16f;
 			} else if (e.heldSword) {
 				matched = true;
-				if (e.justBrokeShield && (budget == null || budget.claimSwitch(9, e.epTick, SWITCH_CD_TICKS))) r += 0.15f;
+				if ((e.justBrokeShield || neutralMelee) && (budget == null || budget.claimSwitch(9, e.epTick, 30))) r += 0.18f;
 			}
 			if (!matched) {
-				r -= 0.08f; // pointless non-Sword switch during healthy neutral melee!
+				boolean badBuff = (e.heldStrengthPot && (e.ownStrength >= 0.15f || e.myHp <= 12.5f))
+						|| (e.heldSpeedPot && (e.ownSpeed >= 0.15f || e.myHp <= 12.5f))
+						|| (e.heldFireResPot && e.ownFireRes >= 0.15f);
+				r -= badBuff ? 0.20f : 0.10f; // strongly block duplicate-buff / panic-Strength / pointless melee switches!
 			}
+		}
+
+		// Neutral-melee Sword dwell + anti-idle-item & anti-turtle-shield nudges:
+		if (neutralMelee) {
+			if (e.heldSword) r += 0.012f;
+			else if (!e.ownUsing) r -= 0.020f; // don't sit on Potions/Items in healthy close melee — draw Sword!
+		}
+		if (e.holdingShield && e.ownUseTicks >= 0.80f && !e.oppShieldUp) {
+			r -= 0.012f; // discourage passive 3-5s shield turtling; keep crisp 5-12t reactive blocks!
 		}
 
 		// Opportunity-cost nudges while stubbornly holding Sword despite glaring tactical triggers:
@@ -177,9 +198,13 @@ public final class SkillShaping {
 		if (e.heldSword && e.myHp <= 12.0f && e.hotbarHealPots > 0) r -= 0.015f; // heal instead of dying with unused Heal Pots!
 		else if (e.heldSword && e.myHp <= 11.5f && e.hotbarHealPots == 0 && e.hotbarHeals > 0 && e.dist >= 4.0f) r -= 0.012f;
 
-		// 1. Offhand Steak anti-bug: punish eating offhand Steak mid-melee or while not hungry
-		if (e.offhandSteakEat && (e.hunger >= 0.70f || e.dist < 4.5f)) {
-			r -= 0.12f;
+		// 1. Offhand Steak priority: NEVER eat in melee or when full; DO eat when hungry (<70%) & opponent is far (>=5b)!
+		if (e.offhandSteakEat) {
+			if (e.hunger >= 0.70f || e.dist < 4.5f) r -= 0.12f;
+			else if (e.dist >= 5.0f) r += 0.015f;
+		}
+		if (e.hunger > e.prevHunger + 0.10f && e.dist >= 4.5f) {
+			r += 0.20f; // finished eating food/Steak safely at low hunger & far distance!
 		}
 
 		// 2. Axe Shield-Break: break opponent's Shield cleanly, then snap back to Sword

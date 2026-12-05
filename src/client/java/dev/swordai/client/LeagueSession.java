@@ -77,7 +77,7 @@ final class LeagueSession implements AgentSession {
 	private final int[] chkPearls = new int[2], chkGoodPearls = new int[2], chkBadPearls = new int[2], chkWebs = new int[2], chkWebHits = new int[2], chkBlocks = new int[2], chkRefills = new int[2], chkTotemPops = new int[2], chkBadTurns = new int[2], chkOffSteak = new int[2], chkLedgeTicks = new int[2], chkLedgeJumps = new int[2];
 	private int lastSwapTick = -100, useRunLen, prevPotions, prevPearls, prevWebs, prevBlocks, prevTotems, prevHotbarHeals, prevBackpackHeals, lockHotbarTicksLeft, prevHeadMask = ActionSpace.PHASE1_HEADS;
 	private float searchStartMyHp, searchStartBotHp, prevPhi, epDealt, epTaken, turnYaw, turnPitch, prevAbsorption, prevBotShieldCd;
-	private float prevMyEffHp = 20f, prevDist = 4f, prevPitchDeg, prevPitchBeforeAct, prevYawTurnDeg, prevOwnSpeed, prevOwnStrength, prevOwnFireRes;
+	private float prevMyEffHp = 20f, prevDist = 4f, prevPitchDeg, prevPitchBeforeAct, prevYawTurnDeg, prevOwnSpeed, prevOwnStrength, prevOwnFireRes, prevHunger = 1f;
 	private float emaAim = 0.88f, emaLow = 0.05f, emaWhf = 0.05f, emaSwWr = 0.50f, emaSmpWr = 0.50f;
 	private boolean checkSideB, stopped, arenaRequested, resetPending, waitingPutBack, hasPrev, actedThisTick, clicked, usingItem, prevUseItem, clickResolved, humansBuiltWithIdm, phaseBAnnounced;
 	private boolean oppWasBlockingOnSwing, prevHeldHealPot, prevHeldSpeedPot, prevHeldStrengthPot, prevHeldFireResPot, prevHeldSplashPot;
@@ -474,6 +474,7 @@ final class LeagueSession implements AgentSession {
 			shapeEv.ownInWeb = bNow.ownInWeb;
 			shapeEv.ownOnFire = bNow.ownOnFire;
 			shapeEv.ownUsing = me.isUsingItem();
+			shapeEv.holdingShield = me.isBlocking() || (me.isUsingItem() && InventoryObs.isShield(me.getUseItem()));
 			shapeEv.invOpen = invOpen;
 			shapeEv.pressedInvOpen = prevPressedInvOpen;
 			shapeEv.pressedInvClose = prevPressedInvClose;
@@ -524,6 +525,9 @@ final class LeagueSession implements AgentSession {
 			shapeEv.prevOwnStrength = prevOwnStrength;
 			shapeEv.prevOwnFireRes = prevOwnFireRes;
 			shapeEv.hunger = bNow.hunger;
+			shapeEv.prevHunger = prevHunger;
+			shapeEv.absorption = bNow.absorption;
+			shapeEv.ownUseTicks = bNow.ownUseTicks;
 			shapeEv.webDistToOpp = webDistToOpp;
 			shapeEv.blockBetween = blockBetween;
 			shapeEv.hotbarHealPots = InventoryObs.countHotbarHealPots(me);
@@ -536,6 +540,7 @@ final class LeagueSession implements AgentSession {
 		prevOwnSpeed = bNow.ownSpeed;
 		prevOwnStrength = bNow.ownStrength;
 		prevOwnFireRes = bNow.ownFireRes;
+		prevHunger = bNow.hunger;
 		prevPressedInvOpen = false;
 		prevPressedInvClose = false;
 		prevRefilledThisTick = false;
@@ -938,7 +943,7 @@ final class LeagueSession implements AgentSession {
 		hasPrev = false; usingItem = false; lastSwapTick = -100; prevPotions = 0; prevPearls = 0; prevWebs = 0; prevBlocks = 0; prevTotems = 0; prevHotbarHeals = 0; prevBackpackHeals = 0; lockHotbarTicksLeft = 0; prevHeadMask = ActionSpace.PHASE1_HEADS;
 		shapeBudget.reset();
 		prevPhi = epDealt = epTaken = prevAbsorption = prevBotShieldCd = 0f; epTicks = ownCombo = oppCombo = critChain = 0;
-		prevMyEffHp = 20f; prevDist = 4f; prevPitchDeg = prevPitchBeforeAct = prevYawTurnDeg = prevOwnSpeed = prevOwnStrength = prevOwnFireRes = 0f;
+		prevMyEffHp = 20f; prevDist = 4f; prevPitchDeg = prevPitchBeforeAct = prevYawTurnDeg = prevOwnSpeed = prevOwnStrength = prevOwnFireRes = 0f; prevHunger = 1f;
 		prevHeldHealPot = prevHeldSpeedPot = prevHeldStrengthPot = prevHeldFireResPot = prevHeldSplashPot = false;
 		prevHeldSword = prevHeldAxe = prevHeldGap = prevHeldPearl = prevHeldWeb = prevHeldBlock = prevOffhandSteakEat = prevPressedInvOpen = prevPressedInvClose = prevRefilledThisTick = false;
 		prevSwitchedSlot = prevSwungSwordIntoShield = false;
